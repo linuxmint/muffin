@@ -220,6 +220,8 @@ muffin_sources = [
   'backends/meta-remote-access-controller.c',
   'backends/meta-renderer.c',
   'backends/meta-renderer.h',
+  'backends/meta-hdr.c',
+  'backends/meta-hdr.h',
   'backends/meta-renderer-view.c',
   'backends/meta-renderer-view.h',
   'backends/meta-screen-cast-window.c',

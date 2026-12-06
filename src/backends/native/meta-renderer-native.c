@@ -54,6 +54,7 @@
 #include "backends/meta-egl-ext.h"
 #include "backends/meta-egl.h"
 #include "backends/meta-gles3.h"
+#include "backends/meta-hdr.h"
 #include "backends/meta-logical-monitor.h"
 #include "backends/meta-output.h"
 #include "backends/meta-renderer-view.h"
@@ -122,6 +123,15 @@ typedef struct _MetaRendererNativeGpuData
   /* Set when neither gbm_surface_create() nor the modifier path can allocate
    * a scanout surface here. */
   gboolean no_scanout;
+
+  /* 10 bit per channel config for onscreens driven in HDR. Only set when the
+   * context was created without a config (EGL_KHR_no_config_context), so it
+   * can render to surfaces of this config and of the default one alike;
+   * format is 0 when HDR scanout is not available. */
+  struct {
+    EGLConfig egl_config;
+    uint32_t format;
+  } hdr;
 
   /*
    * Fields used for blitting iGPU framebuffer content onto dGPU framebuffers.
@@ -215,6 +225,9 @@ typedef struct _MetaOnscreenNative
   gboolean pending_swap_notify;
 
   gboolean pending_set_crtc;
+
+  /* Driven in HDR: allocated with the 10 bit config and format. */
+  gboolean hdr;
 
   int64_t pending_queue_swap_notify_frame_count;
   int64_t pending_swap_notify_frame_count;
@@ -941,6 +954,54 @@ choose_egl_config_from_gbm_format (MetaEgl       *egl,
   return FALSE;
 }
 
+/* PQ needs more than 8 bits per channel, so an onscreen driven in HDR gets a
+ * 10 bit format. Onscreens of both depths share the one context, which is
+ * only possible without a context config. */
+static void
+choose_hdr_egl_config (MetaEgl                   *egl,
+                       EGLDisplay                 egl_display,
+                       const EGLint              *attributes,
+                       MetaRendererNativeGpuData *renderer_gpu_data)
+{
+  /* XBGR first: it is what HDR10 Vulkan swapchains use (A2B10G10R10, from
+   * DXVK and vkd3d-proton), and a client buffer can only be scanned out in
+   * the onscreen's own format. */
+  static const uint32_t formats_10bit[] = {
+    GBM_FORMAT_XBGR2101010,
+    GBM_FORMAT_XRGB2101010,
+  };
+  unsigned int i;
+
+  renderer_gpu_data->hdr.format = 0;
+
+  if (!meta_egl_has_extensions (egl, egl_display, NULL,
+                                "EGL_KHR_no_config_context",
+                                NULL))
+    {
+      g_message ("EGL_KHR_no_config_context missing, HDR will not be "
+                 "available");
+      return;
+    }
+
+  for (i = 0; i < G_N_ELEMENTS (formats_10bit); i++)
+    {
+      g_autoptr (GError) error = NULL;
+
+      if (choose_egl_config_from_gbm_format (egl,
+                                             egl_display,
+                                             attributes,
+                                             formats_10bit[i],
+                                             &renderer_gpu_data->hdr.egl_config,
+                                             &error))
+        {
+          renderer_gpu_data->hdr.format = formats_10bit[i];
+          return;
+        }
+    }
+
+  g_message ("No 10 bit EGL config, HDR will not be available");
+}
+
 static gboolean
 meta_renderer_native_choose_egl_config (CoglDisplay  *cogl_display,
                                         EGLint       *attributes,
@@ -957,12 +1018,17 @@ meta_renderer_native_choose_egl_config (CoglDisplay  *cogl_display,
   switch (renderer_gpu_data->mode)
     {
     case META_RENDERER_NATIVE_MODE_GBM:
-      return choose_egl_config_from_gbm_format (egl,
-                                                egl_display,
-                                                attributes,
-                                                GBM_FORMAT_XRGB8888,
-                                                out_config,
-                                                error);
+      if (!choose_egl_config_from_gbm_format (egl,
+                                              egl_display,
+                                              attributes,
+                                              GBM_FORMAT_XRGB8888,
+                                              out_config,
+                                              error))
+        return FALSE;
+
+      choose_hdr_egl_config (egl, egl_display, attributes,
+                             renderer_gpu_data);
+      return TRUE;
 #ifdef HAVE_EGL_DEVICE
     case META_RENDERER_NATIVE_MODE_EGL_DEVICE:
       return meta_egl_choose_first_config (egl,
@@ -1437,6 +1503,10 @@ meta_onscreen_native_set_crtc_mode (CoglOnscreen              *onscreen,
 
   meta_crtc_kms_set_mode (onscreen_native->crtc, kms_update);
   meta_output_kms_set_underscan (onscreen_native->output, kms_update);
+  meta_output_kms_set_hdr (onscreen_native->output, kms_update,
+                           onscreen_native->view ?
+                           meta_renderer_view_get_hdr_sdr_white (onscreen_native->view) :
+                           0.0f);
 }
 
 static void
@@ -2321,15 +2391,51 @@ meta_renderer_native_create_dma_buf (CoglRenderer  *cogl_renderer,
   return NULL;
 }
 
+static uint32_t
+get_onscreen_format (MetaOnscreenNative *onscreen_native)
+{
+  MetaRendererNativeGpuData *renderer_gpu_data =
+    meta_renderer_native_get_gpu_data (onscreen_native->renderer_native,
+                                       onscreen_native->render_gpu);
+
+  if (onscreen_native->hdr && renderer_gpu_data->hdr.format)
+    return renderer_gpu_data->hdr.format;
+
+  return GBM_FORMAT_XRGB8888;
+}
+
 /*
- * Every onscreen framebuffer is allocated with this format, and a page flip may
- * not change the framebuffer format, so it is also the only format a client
- * buffer can be handed to KMS as.
+ * The format of the onscreen framebuffer driving @crtc, 0 if there is none.
+ * A page flip may not change the framebuffer format, so it is also the only
+ * format a client buffer can be handed to KMS as on that CRTC.
  */
 uint32_t
-meta_renderer_native_get_onscreen_drm_format (void)
+meta_renderer_native_get_crtc_scanout_format (MetaCrtc *crtc)
 {
-  return GBM_FORMAT_XRGB8888;
+  MetaRenderer *renderer = meta_backend_get_renderer (meta_get_backend ());
+  GList *l;
+
+  for (l = meta_renderer_get_views (renderer); l; l = l->next)
+    {
+      ClutterStageView *stage_view = l->data;
+      CoglFramebuffer *framebuffer =
+        clutter_stage_view_get_onscreen (stage_view);
+      CoglOnscreenEGL *onscreen_egl;
+      MetaOnscreenNative *onscreen_native;
+
+      if (!cogl_is_onscreen (framebuffer))
+        continue;
+
+      onscreen_egl = COGL_ONSCREEN (framebuffer)->winsys;
+      if (!onscreen_egl)
+        continue;
+
+      onscreen_native = onscreen_egl->platform;
+      if (onscreen_native->crtc == crtc)
+        return get_onscreen_format (onscreen_native);
+    }
+
+  return 0;
 }
 
 MetaCrtc *
@@ -2606,12 +2712,19 @@ meta_renderer_native_create_surface_gbm (CoglOnscreen        *onscreen,
   struct gbm_surface *new_gbm_surface = NULL;
   EGLNativeWindowType egl_native_window;
   EGLSurface new_egl_surface;
-  uint32_t format = GBM_FORMAT_XRGB8888;
+  EGLConfig egl_config;
+  uint32_t format;
   GArray *modifiers;
 
   renderer_gpu_data =
     meta_renderer_native_get_gpu_data (renderer_native,
                                        onscreen_native->render_gpu);
+
+  format = get_onscreen_format (onscreen_native);
+  if (format == GBM_FORMAT_XRGB8888)
+    egl_config = cogl_display_egl->egl_config;
+  else
+    egl_config = renderer_gpu_data->hdr.egl_config;
 
   if (!renderer_gpu_data->use_modifiers)
     {
@@ -2677,7 +2790,7 @@ meta_renderer_native_create_surface_gbm (CoglOnscreen        *onscreen,
   new_egl_surface =
     meta_egl_create_window_surface (egl,
                                     cogl_renderer_egl->edpy,
-                                    cogl_display_egl->egl_config,
+                                    egl_config,
                                     egl_native_window,
                                     NULL,
                                     error);
@@ -3397,6 +3510,7 @@ meta_renderer_native_create_view (MetaRenderer       *renderer,
   CoglOnscreen *onscreen = NULL;
   CoglOffscreen *offscreen = NULL;
   gboolean use_shadowfb;
+  float hdr_sdr_white = 0.0f;
   float scale;
   int onscreen_width;
   int onscreen_height;
@@ -3423,7 +3537,42 @@ meta_renderer_native_create_view (MetaRenderer       *renderer,
                                              logical_monitor,
                                              output,
                                              crtc);
-  if (view_transform != META_MONITOR_TRANSFORM_NORMAL)
+
+  if (meta_hdr_is_requested_for_output (output))
+    {
+      MetaRendererNativeGpuData *renderer_gpu_data =
+        meta_renderer_native_get_gpu_data (renderer_native,
+                                           renderer_native->primary_gpu_kms);
+      CoglOnscreenEGL *onscreen_egl = onscreen->winsys;
+      MetaOnscreenNative *onscreen_native = onscreen_egl->platform;
+
+      if (!meta_output_can_drive_hdr (output))
+        g_message ("HDR requested on %s, but it does not support PQ with "
+                   "BT.2020 and HDR metadata",
+                   meta_output_get_name (output));
+      else if (renderer_gpu_data->mode != META_RENDERER_NATIVE_MODE_GBM ||
+               !renderer_gpu_data->hdr.format)
+        g_message ("HDR requested on %s, but no 10 bit scanout is available",
+                   meta_output_get_name (output));
+      else if (onscreen_native->secondary_gpu_state)
+        g_message ("HDR requested on %s, but it is driven by a secondary GPU",
+                   meta_output_get_name (output));
+      else
+        hdr_sdr_white = meta_hdr_get_sdr_white_level ();
+
+      if (hdr_sdr_white > 0.0f)
+        {
+          onscreen_native->hdr = TRUE;
+          g_message ("HDR on %s: PQ / BT.2020, 10 bit scanout, SDR white "
+                     "%.0f cd/m², peak %.0f cd/m²",
+                     meta_output_get_name (output), hdr_sdr_white,
+                     output->hdr_caps.max_luminance);
+        }
+    }
+
+  /* An HDR view always composites into an offscreen: the blit to the
+   * onscreen is where its pixels are re-encoded as PQ. */
+  if (view_transform != META_MONITOR_TRANSFORM_NORMAL || hdr_sdr_white > 0.0f)
     {
       int offscreen_width;
       int offscreen_height;
@@ -3467,6 +3616,7 @@ meta_renderer_native_create_view (MetaRenderer       *renderer,
                        "offscreen", offscreen,
                        "use-shadowfb", use_shadowfb,
                        "transform", view_transform,
+                       "hdr-sdr-white", hdr_sdr_white,
                        NULL);
   g_clear_pointer (&offscreen, cogl_object_unref);
 

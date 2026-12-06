@@ -328,6 +328,10 @@
 				laptop panel (absence of this means it is
 				not built in)
 	    - "display-name" (s): a human readable display name of the monitor
+	    - "is-hdr-capable" (b): whether the monitor can be driven in HDR
+				    (PQ with BT.2020 primaries), see the
+				    org.cinnamon.muffin key hdr-monitors
+				    (absence of this means it can not)
 
         Possible mode flags:
 	  1 : preferred mode
