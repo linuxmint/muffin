@@ -26,8 +26,10 @@
 #include "backends/meta-crtc.h"
 #include "backends/meta-cursor-renderer.h"
 #include "backends/meta-logical-monitor.h"
+#include "backends/meta-renderer-view.h"
 #include "backends/native/meta-renderer-native.h"
 #include "compositor/meta-surface-actor-wayland.h"
+#include "wayland/meta-wayland-color-management.h"
 #include "meta/prefs.h"
 #include "meta/util.h"
 #include "wayland/meta-wayland-surface.h"
@@ -157,6 +159,8 @@ maybe_assign_primary_plane (MetaCompositor *compositor)
           MetaSurfaceActorWayland *surface_actor_wayland;
           MetaWaylandSurface *surface;
           const char *reason = NULL;
+          gboolean view_is_hdr;
+          gboolean surface_is_pq;
           char detail[64] = "";
           g_autoptr (CoglScanout) scanout = NULL;
 
@@ -203,8 +207,17 @@ maybe_assign_primary_plane (MetaCompositor *compositor)
                 goto reconcile;
             }
 
+          /* An HDR view composites into an offscreen too, but a surface
+           * already in PQ / BT.2020 can go to its onscreen as is. Any other
+           * offscreen (a rotated view) rules scanout out. */
+          view_is_hdr = META_IS_RENDERER_VIEW (stage_view) &&
+            meta_renderer_view_get_hdr_sdr_white (META_RENDERER_VIEW (stage_view)) > 0.0f;
+
           reason = "view has no onscreen framebuffer";
           framebuffer = clutter_stage_view_get_framebuffer (stage_view);
+          if (!cogl_is_onscreen (framebuffer) && !view_is_hdr)
+            goto reconcile;
+          framebuffer = clutter_stage_view_get_onscreen (stage_view);
           if (!cogl_is_onscreen (framebuffer))
             goto reconcile;
           onscreen = COGL_ONSCREEN (framebuffer);
@@ -232,6 +245,17 @@ maybe_assign_primary_plane (MetaCompositor *compositor)
           surface_actor_wayland = META_SURFACE_ACTOR_WAYLAND (surface_actor);
           surface = meta_surface_actor_wayland_get_surface (surface_actor_wayland);
           if (!surface)
+            goto reconcile;
+
+          /* Scanout shows the client's pixels untouched, so they must already
+           * be in the encoding the output is driven with. */
+          surface_is_pq =
+            surface->color.encoding == META_WAYLAND_COLOR_ENCODING_PQ_BT2020;
+          reason = "HDR surface on an SDR output";
+          if (surface_is_pq && !view_is_hdr)
+            goto reconcile;
+          reason = "SDR surface on an HDR output";
+          if (!surface_is_pq && view_is_hdr)
             goto reconcile;
 
           /* Checked before candidacy so that surfaces which can never scan out

@@ -109,6 +109,11 @@ struct _MetaShapedTexture
 
   int buffer_scale;
 
+  /* The texture holds PQ / BT.2020 pixels to bring down to SDR, with SDR
+   * white at color_sdr_white cd/m². */
+  gboolean color_is_pq;
+  float color_sdr_white;
+
   guint create_mipmaps : 1;
 };
 
@@ -258,6 +263,54 @@ meta_shaped_texture_dispose (GObject *object)
   G_OBJECT_CLASS (meta_shaped_texture_parent_class)->dispose (object);
 }
 
+/* PQ / BT.2020 to the SDR composition space (sRGB primaries, gamma 2.2,
+ * 1.0 = SDR white). Highlights above SDR white are rolled off: the
+ * compositor composites in SDR, so only a fullscreen surface sent straight
+ * to the screen keeps its full range. */
+static const char pq_to_sdr_declarations[] =
+  "const mat3 muffin_bt2020_to_bt709 = mat3 (\n"
+  "   1.6605, -0.1246, -0.0182,\n"
+  "  -0.5876,  1.1329, -0.1006,\n"
+  "  -0.0728, -0.0083,  1.1187);\n"
+  "\n"
+  "vec3 muffin_pq_eotf (vec3 encoded)\n"
+  "{\n"
+  "  const float m1 = 0.1593017578125;\n"
+  "  const float m2 = 78.84375;\n"
+  "  const float c1 = 0.8359375;\n"
+  "  const float c2 = 18.8515625;\n"
+  "  const float c3 = 18.6875;\n"
+  "  vec3 e = pow (clamp (encoded, 0.0, 1.0), vec3 (1.0 / m2));\n"
+  "  return pow (max (e - c1, vec3 (0.0)) / (c2 - c3 * e), vec3 (1.0 / m1));\n"
+  "}\n";
+
+static void
+add_pq_to_sdr_snippet (CoglPipeline *pipeline,
+                       float         sdr_white)
+{
+  g_autofree char *code = NULL;
+  char white[G_ASCII_DTOSTR_BUF_SIZE];
+  CoglSnippet *snippet;
+
+  g_ascii_formatd (white, sizeof (white), "%.1f", sdr_white);
+  code = g_strdup_printf (
+    "float alpha = cogl_color_out.a;\n"
+    "vec3 color = alpha > 0.0 ? cogl_color_out.rgb / alpha : vec3 (0.0);\n"
+    "color = muffin_pq_eotf (color) * (10000.0 / %s);\n"
+    "color = max (muffin_bt2020_to_bt709 * color, vec3 (0.0));\n"
+    "vec3 knee = step (vec3 (0.8), color);\n"
+    "color = mix (color,\n"
+    "             0.8 + 0.2 * (1.0 - exp (-(color - 0.8) / 0.2)),\n"
+    "             knee);\n"
+    "cogl_color_out = vec4 (pow (color, vec3 (1.0 / 2.2)) * alpha, alpha);\n",
+    white);
+
+  snippet = cogl_snippet_new (COGL_SNIPPET_HOOK_FRAGMENT,
+                              pq_to_sdr_declarations, code);
+  cogl_pipeline_add_snippet (pipeline, snippet);
+  cogl_object_unref (snippet);
+}
+
 static CoglPipeline *
 get_base_pipeline (MetaShapedTexture *stex,
                    CoglContext       *ctx)
@@ -366,6 +419,9 @@ get_base_pipeline (MetaShapedTexture *stex,
 
   if (stex->snippet)
     cogl_pipeline_add_layer_snippet (pipeline, 0, stex->snippet);
+
+  if (stex->color_is_pq)
+    add_pq_to_sdr_snippet (pipeline, stex->color_sdr_white);
 
   stex->base_pipeline = pipeline;
 
@@ -1036,6 +1092,20 @@ meta_shaped_texture_set_is_y_inverted (MetaShapedTexture *stex,
   meta_shaped_texture_reset_pipelines (stex);
 
   stex->is_y_inverted = is_y_inverted;
+}
+
+void
+meta_shaped_texture_set_color_conversion (MetaShapedTexture *stex,
+                                          gboolean           is_pq,
+                                          float              sdr_white)
+{
+  if (stex->color_is_pq == is_pq &&
+      (!is_pq || stex->color_sdr_white == sdr_white))
+    return;
+
+  stex->color_is_pq = is_pq;
+  stex->color_sdr_white = sdr_white;
+  meta_shaped_texture_reset_pipelines (stex);
 }
 
 /**
