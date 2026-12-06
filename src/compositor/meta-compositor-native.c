@@ -30,6 +30,7 @@
 #include "backends/native/meta-renderer-native.h"
 #include "compositor/meta-surface-actor-wayland.h"
 #include "wayland/meta-wayland-color-management.h"
+#include "meta/meta-shaped-texture.h"
 #include "meta/prefs.h"
 #include "meta/util.h"
 #include "wayland/meta-wayland-surface.h"
@@ -396,12 +397,101 @@ reconcile:
       }
 }
 
+/* A PQ surface covering an HDR view is scanned out when it can be. When it
+ * is not (another format than the onscreen's, or scanout turned off), going
+ * through the 8 bit offscreen would bring it down to SDR: the view copies it
+ * to its 10 bit onscreen as is instead. Unlike scanout this needs no
+ * scanout-capable buffer, so it does not depend on
+ * scanout-fullscreen-windows. */
+static CoglTexture *
+find_hdr_passthrough_texture (MetaCompositor   *compositor,
+                              ClutterStageView *stage_view)
+{
+    MetaRectangle view_layout;
+    MetaWindowActor *window_actor;
+    MetaWindow *window;
+    MetaSurfaceActor *surface_actor;
+    MetaWaylandSurface *surface;
+    MetaShapedTexture *stex;
+    CoglFramebuffer *onscreen;
+    MetaCrtc *crtc;
+    const char *reason = NULL;
+
+    if (!META_IS_RENDERER_VIEW (stage_view) ||
+        meta_renderer_view_get_hdr_sdr_white (META_RENDERER_VIEW (stage_view)) <= 0.0f)
+      return NULL;
+
+    window_actor =
+      meta_compositor_get_top_window_actor_for_view (compositor, stage_view);
+    if (!window_actor)
+      return NULL;
+
+    surface_actor = meta_window_actor_get_scanout_candidate (window_actor,
+                                                             &reason);
+    if (!surface_actor || !META_IS_SURFACE_ACTOR_WAYLAND (surface_actor))
+      return NULL;
+
+    window = meta_window_actor_get_meta_window (window_actor);
+    clutter_stage_view_get_layout (stage_view, &view_layout);
+    if (!window || !meta_rectangle_equal (&window->buffer_rect, &view_layout))
+      return NULL;
+
+    surface = meta_surface_actor_wayland_get_surface (
+      META_SURFACE_ACTOR_WAYLAND (surface_actor));
+    if (!surface ||
+        surface->color.encoding != META_WAYLAND_COLOR_ENCODING_PQ_BT2020)
+      return NULL;
+
+    if (meta_surface_actor_is_obscured (surface_actor) ||
+        !meta_surface_actor_is_opaque (surface_actor))
+      return NULL;
+
+    onscreen = clutter_stage_view_get_onscreen (stage_view);
+    if (!cogl_is_onscreen (onscreen))
+      return NULL;
+
+    crtc = meta_onscreen_native_get_crtc (COGL_ONSCREEN (onscreen));
+    if (!crtc || !crtc->config || !crtc->config->mode ||
+        crtc->config->transform != META_MONITOR_TRANSFORM_NORMAL)
+      return NULL;
+
+    if (!meta_wayland_surface_can_scanout_untransformed (surface,
+                                                         crtc->config->mode->width,
+                                                         crtc->config->mode->height))
+      return NULL;
+
+    /* Anything painted over the window would be lost. */
+    if (meta_window_actor_effect_in_progress (window_actor) ||
+        clutter_actor_has_transitions (CLUTTER_ACTOR (window_actor)) ||
+        software_cursor_overlaps_view (&view_layout))
+      return NULL;
+
+    stex = meta_surface_actor_get_texture (surface_actor);
+    return stex ? meta_shaped_texture_get_texture (stex) : NULL;
+}
+
+static void
+maybe_assign_hdr_passthrough (MetaCompositor *compositor)
+{
+    MetaRenderer *renderer = meta_backend_get_renderer (meta_get_backend ());
+    GList *l;
+
+    for (l = meta_renderer_get_views (renderer); l; l = l->next)
+      {
+          ClutterStageView *stage_view = l->data;
+
+          clutter_stage_view_set_passthrough_texture (
+            stage_view, find_hdr_passthrough_texture (compositor, stage_view));
+      }
+}
+
 static void
 meta_compositor_native_pre_paint (MetaCompositor *compositor)
 {
     MetaCompositorClass *parent_class;
 
     maybe_assign_primary_plane (compositor);
+    maybe_assign_hdr_passthrough (compositor);
 
     parent_class = META_COMPOSITOR_CLASS (meta_compositor_native_parent_class);
     parent_class->pre_paint (compositor);
