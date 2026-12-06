@@ -3417,6 +3417,21 @@ meta_output_parse_edid (MetaOutput *output,
       g_free (parsed_edid);
     }
 
+  {
+    MonitorHdrInfo hdr;
+    gconstpointer data = g_bytes_get_data (edid, &len);
+
+    if (decode_edid_hdr (data, len, &hdr))
+      {
+        output->hdr_caps.supports_pq = hdr.supports_pq;
+        output->hdr_caps.supports_hlg = hdr.supports_hlg;
+        output->hdr_caps.supports_bt2020 = hdr.supports_bt2020_rgb;
+        output->hdr_caps.max_luminance = hdr.max_luminance;
+        output->hdr_caps.max_frame_avg_luminance = hdr.max_frame_avg_luminance;
+        output->hdr_caps.min_luminance = hdr.min_luminance;
+      }
+  }
+
  out:
   if (!output->vendor)
     output->vendor = g_strdup ("unknown");
