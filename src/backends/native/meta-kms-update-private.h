@@ -72,6 +72,10 @@ typedef struct _MetaKmsConnectorProperty
   MetaKmsConnector *connector;
   uint32_t prop_id;
   uint64_t value;
+  /* If set, a property blob is created from these bytes when the update is
+   * processed, and its id is used as the value. */
+  GBytes *blob_data;
+  gboolean is_blob;
 } MetaKmsConnectorProperty;
 
 typedef struct _MetaKmsCrtcGamma
@@ -111,6 +115,12 @@ void meta_kms_update_set_connector_property (MetaKmsUpdate    *update,
                                              MetaKmsConnector *connector,
                                              uint32_t          prop_id,
                                              uint64_t          value);
+
+/* blob_data: NULL sets the property to 0, which clears it. */
+void meta_kms_update_set_connector_blob_property (MetaKmsUpdate    *update,
+                                                  MetaKmsConnector *connector,
+                                                  uint32_t          prop_id,
+                                                  GBytes           *blob_data);
 
 void meta_kms_update_set_crtc_gamma (MetaKmsUpdate  *update,
                                      MetaKmsCrtc    *crtc,

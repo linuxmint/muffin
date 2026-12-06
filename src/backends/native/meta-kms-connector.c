@@ -48,6 +48,12 @@ struct _MetaKmsConnector
   uint32_t underscan_prop_id;
   uint32_t underscan_hborder_prop_id;
   uint32_t underscan_vborder_prop_id;
+  uint32_t max_bpc_prop_id;
+  uint32_t colorspace_prop_id;
+  uint64_t colorspace_default_value;
+  uint64_t colorspace_bt2020_value;
+  gboolean has_colorspace_bt2020;
+  uint32_t hdr_output_metadata_prop_id;
   uint32_t edid_blob_id;
   uint32_t tile_blob_id;
 };
@@ -99,6 +105,71 @@ meta_kms_connector_unset_underscanning (MetaKmsConnector *connector,
                                           connector,
                                           connector->underscan_prop_id,
                                           0);
+}
+
+gboolean
+meta_kms_connector_supports_max_bpc (MetaKmsConnector *connector)
+{
+  return connector->max_bpc_prop_id != 0;
+}
+
+gboolean
+meta_kms_connector_supports_bt2020_colorspace (MetaKmsConnector *connector)
+{
+  return connector->colorspace_prop_id != 0 &&
+         connector->has_colorspace_bt2020;
+}
+
+gboolean
+meta_kms_connector_supports_hdr_metadata (MetaKmsConnector *connector)
+{
+  return connector->hdr_output_metadata_prop_id != 0;
+}
+
+void
+meta_kms_connector_set_max_bpc (MetaKmsConnector *connector,
+                                MetaKmsUpdate    *update,
+                                uint64_t          max_bpc)
+{
+  g_return_if_fail (meta_kms_connector_supports_max_bpc (connector));
+
+  meta_kms_update_set_connector_property (update,
+                                          connector,
+                                          connector->max_bpc_prop_id,
+                                          max_bpc);
+}
+
+void
+meta_kms_connector_set_bt2020_colorspace (MetaKmsConnector *connector,
+                                          MetaKmsUpdate    *update,
+                                          gboolean          enable)
+{
+  g_return_if_fail (meta_kms_connector_supports_bt2020_colorspace (connector));
+
+  meta_kms_update_set_connector_property (update,
+                                          connector,
+                                          connector->colorspace_prop_id,
+                                          enable ?
+                                          connector->colorspace_bt2020_value :
+                                          connector->colorspace_default_value);
+}
+
+void
+meta_kms_connector_set_hdr_metadata (MetaKmsConnector                 *connector,
+                                     MetaKmsUpdate                    *update,
+                                     const struct hdr_output_metadata *metadata)
+{
+  g_autoptr (GBytes) blob = NULL;
+
+  g_return_if_fail (meta_kms_connector_supports_hdr_metadata (connector));
+
+  if (metadata)
+    blob = g_bytes_new (metadata, sizeof (*metadata));
+
+  meta_kms_update_set_connector_blob_property (update,
+                                               connector,
+                                               connector->hdr_output_metadata_prop_id,
+                                               blob);
 }
 
 MetaConnectorType
@@ -176,6 +247,35 @@ set_panel_orientation (MetaKmsConnectorState *state,
     }
 }
 
+static gboolean
+find_enum_value (drmModePropertyPtr  prop,
+                 const char         *name,
+                 uint64_t           *value)
+{
+  int i;
+
+  for (i = 0; i < prop->count_enums; i++)
+    {
+      if (strcmp (prop->enums[i].name, name) == 0)
+        {
+          *value = prop->enums[i].value;
+          return TRUE;
+        }
+    }
+
+  return FALSE;
+}
+
+static gboolean
+enum_value_has_name (drmModePropertyPtr  prop,
+                     uint64_t            value,
+                     const char         *name)
+{
+  uint64_t named_value;
+
+  return find_enum_value (prop, name, &named_value) && named_value == value;
+}
+
 static void
 state_set_properties (MetaKmsConnectorState *state,
                       MetaKmsImplDevice     *impl_device,
@@ -208,6 +308,23 @@ state_set_properties (MetaKmsConnectorState *state,
       else if ((prop->flags & DRM_MODE_PROP_ENUM) &&
                strcmp (prop->name, "panel orientation") == 0)
         set_panel_orientation (state, prop, drm_connector->prop_values[i]);
+      else if ((prop->flags & DRM_MODE_PROP_RANGE) &&
+               strcmp (prop->name, "max bpc") == 0 &&
+               prop->count_values == 2)
+        {
+          state->max_bpc.supported = TRUE;
+          state->max_bpc.value = drm_connector->prop_values[i];
+          state->max_bpc.min_value = prop->values[0];
+          state->max_bpc.max_value = prop->values[1];
+        }
+      else if ((prop->flags & DRM_MODE_PROP_ENUM) &&
+               strcmp (prop->name, "Colorspace") == 0)
+        state->colorspace_is_bt2020 =
+          enum_value_has_name (prop, drm_connector->prop_values[i],
+                               "BT2020_RGB");
+      else if ((prop->flags & DRM_MODE_PROP_BLOB) &&
+               strcmp (prop->name, "HDR_OUTPUT_METADATA") == 0)
+        state->hdr_metadata_active = drm_connector->prop_values[i] != 0;
 
       drmModeFreeProperty (prop);
     }
@@ -608,6 +725,24 @@ meta_kms_connector_predict_state (MetaKmsConnector *connector,
 
       break;
     }
+
+  for (l = meta_kms_update_get_connector_properties (update); l; l = l->next)
+    {
+      MetaKmsConnectorProperty *prop = l->data;
+      MetaKmsConnectorState *state = connector->current_state;
+
+      if (prop->connector != connector)
+        continue;
+
+      if (prop->prop_id == connector->max_bpc_prop_id)
+        state->max_bpc.value = prop->value;
+      else if (prop->prop_id == connector->colorspace_prop_id)
+        state->colorspace_is_bt2020 =
+          connector->has_colorspace_bt2020 &&
+          prop->value == connector->colorspace_bt2020_value;
+      else if (prop->prop_id == connector->hdr_output_metadata_prop_id)
+        state->hdr_metadata_active = prop->blob_data != NULL;
+    }
 }
 
 static void
@@ -640,6 +775,23 @@ find_property_ids (MetaKmsConnector  *connector,
       else if ((prop->flags & DRM_MODE_PROP_RANGE) &&
                strcmp (prop->name, "underscan vborder") == 0)
         connector->underscan_vborder_prop_id = prop->prop_id;
+      else if ((prop->flags & DRM_MODE_PROP_RANGE) &&
+               strcmp (prop->name, "max bpc") == 0)
+        connector->max_bpc_prop_id = prop->prop_id;
+      else if ((prop->flags & DRM_MODE_PROP_ENUM) &&
+               strcmp (prop->name, "Colorspace") == 0)
+        {
+          connector->colorspace_prop_id = prop->prop_id;
+          if (!find_enum_value (prop, "Default",
+                                &connector->colorspace_default_value))
+            connector->colorspace_default_value = 0;
+          connector->has_colorspace_bt2020 =
+            find_enum_value (prop, "BT2020_RGB",
+                             &connector->colorspace_bt2020_value);
+        }
+      else if ((prop->flags & DRM_MODE_PROP_BLOB) &&
+               strcmp (prop->name, "HDR_OUTPUT_METADATA") == 0)
+        connector->hdr_output_metadata_prop_id = prop->prop_id;
 
       drmModeFreeProperty (prop);
     }
