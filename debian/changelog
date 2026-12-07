@@ -1,3 +1,23 @@
+muffin (6.8.7) adrien; urgency=medium
+
+  [ Michael Webster ]
+  * x11/group: Try harder to find the associated group
+  * clutter-stage-view.c: Restore the offscreen blit pipeline
+  * bug_report.yaml: Add session-type question
+  * x11: Honor window gravity when unframing a window
+  * monitor-manager: Add meta_monitor_manager_get_monitor_rotation()
+  * backend: Hide the pointer cursor on tablet input on Wayland
+  * meta-wayland-subsurface.c: Apply nested cached state on set_desync
+  * meta-cursor-renderer-native.c: Allocate HW cursor buffers at the DRM cap size.
+  * xwayland: Terminate Xwayland on shutdown
+  * meta-wayland-pointer: Don't silently update the pointer actor on repick
+  * sound-player: Don't gate sounds on the event-sounds key
+
+  [ Alexander Berg ]
+  * wayland: Bump connection buffer size to 1MB (#899)
+
+ -- Clement Lefebvre <root@linuxmint.com>  Mon, 07 Dec 2026 14:45:55 +0000
+
 muffin (6.8.6) adrien; urgency=medium
 
   [ Michael Webster ]
