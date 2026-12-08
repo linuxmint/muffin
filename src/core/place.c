@@ -404,6 +404,32 @@ avoid_being_obscured_as_second_modal_dialog (MetaWindow *window,
 }
 
 static gboolean
+requested_position_offscreen (MetaWindow *window)
+{
+  MetaBackend *backend = meta_get_backend ();
+  MetaMonitorManager *monitor_manager =
+    meta_backend_get_monitor_manager (backend);
+  GList *l;
+
+  if (!(window->size_hints.flags & (PPosition | USPosition)) ||
+      meta_monitor_manager_get_legacy_ui_scaling_factor (monitor_manager) == 1)
+    return FALSE;
+
+  for (l = meta_monitor_manager_get_logical_monitors (monitor_manager);
+       l;
+       l = l->next)
+    {
+      MetaLogicalMonitor *logical_monitor = l->data;
+
+      if (meta_rectangle_overlap (&logical_monitor->rect,
+                                  &window->unconstrained_rect))
+        return FALSE;
+    }
+
+  return TRUE;
+}
+
+static gboolean
 rectangle_overlaps_some_window (MetaRectangle *rect,
                                 GList         *windows)
 {
@@ -707,6 +733,7 @@ meta_window_place (MetaWindow        *window,
   GList *windows = NULL;
   MetaLogicalMonitor *logical_monitor;
   MetaPlacementMode placement_mode;
+  gboolean honor_requested_position;
 
   meta_topic (META_DEBUG_PLACEMENT, "Placing window %s\n", window->desc);
 
@@ -740,6 +767,15 @@ meta_window_place (MetaWindow        *window,
       goto done;
     }
 
+  honor_requested_position = !requested_position_offscreen (window);
+
+  if (!honor_requested_position)
+    meta_topic (META_DEBUG_PLACEMENT,
+                "Ignoring off-screen requested position %d,%d for %s\n",
+                window->unconstrained_rect.x,
+                window->unconstrained_rect.y,
+                window->desc);
+
   if (meta_prefs_get_disable_workarounds ())
     {
       switch (window->type)
@@ -748,7 +784,8 @@ meta_window_place (MetaWindow        *window,
            * of shit claiming the user set -geometry for a dialog or dock
            */
         case META_WINDOW_NORMAL:
-          if (window->size_hints.flags & USPosition)
+          if (honor_requested_position &&
+              (window->size_hints.flags & USPosition))
             {
               /* don't constrain with placement algorithm */
               meta_topic (META_DEBUG_PLACEMENT,
@@ -791,8 +828,9 @@ meta_window_place (MetaWindow        *window,
     {
       /* workarounds enabled */
 
-      if ((window->size_hints.flags & PPosition) ||
-          (window->size_hints.flags & USPosition))
+      if (honor_requested_position &&
+          ((window->size_hints.flags & PPosition) ||
+           (window->size_hints.flags & USPosition)))
         {
           meta_topic (META_DEBUG_PLACEMENT,
                       "Not placing window with PPosition or USPosition set\n");
