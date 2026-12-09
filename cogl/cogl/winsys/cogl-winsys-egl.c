@@ -380,6 +380,13 @@ try_create_context (CoglDisplay *display,
 
   attribs[i++] = EGL_NONE;
 
+  /* Without a config the context can be made current with surfaces of
+   * any config, so onscreens may differ in format (8 or 10 bits per
+   * channel). Surfaces are still created with egl_config by default. */
+  if (egl_renderer->private_features &
+      COGL_EGL_WINSYS_FEATURE_NO_CONFIG_CONTEXT)
+    config = EGL_NO_CONFIG_KHR;
+
   egl_display->egl_context = eglCreateContext (edpy,
                                                config,
                                                EGL_NO_CONTEXT,

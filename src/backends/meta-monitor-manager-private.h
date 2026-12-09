@@ -264,6 +264,8 @@ MetaBackend *       meta_monitor_manager_get_backend (MetaMonitorManager *manage
 
 void                meta_monitor_manager_setup (MetaMonitorManager *manager);
 
+void                meta_monitor_manager_reapply_current_config (MetaMonitorManager *manager);
+
 META_EXPORT_TEST
 void                meta_monitor_manager_rebuild (MetaMonitorManager *manager,
                                                   MetaMonitorsConfig *config);

@@ -115,6 +115,114 @@ meta_output_kms_set_power_save_mode (MetaOutput    *output,
                                             dpms_state);
 }
 
+/* CTA-861-G 6.9 static metadata, display primaries in units of 0.00002. */
+static uint16_t
+chromaticity_to_u16 (double value)
+{
+  return (uint16_t) CLAMP (value * 50000.0 + 0.5, 0.0, 50000.0);
+}
+
+static void
+fill_hdr_metadata (MetaOutput                 *output,
+                   float                       sdr_white,
+                   struct hdr_output_metadata *metadata)
+{
+  struct hdr_metadata_infoframe *infoframe = &metadata->hdmi_metadata_type1;
+  /* What we send is SDR content: sRGB primaries, D65. */
+  static const double primaries[3][2] = {
+    { 0.640, 0.330 }, /* red */
+    { 0.300, 0.600 }, /* green */
+    { 0.150, 0.060 }, /* blue */
+  };
+  float max_luminance = output->hdr_caps.max_luminance;
+  float min_luminance = output->hdr_caps.min_luminance;
+  int i;
+
+  memset (metadata, 0, sizeof (*metadata));
+  metadata->metadata_type = 0; /* HDMI_STATIC_METADATA_TYPE1 */
+  infoframe->eotf = 2; /* HDMI_EOTF_SMPTE_ST2084 */
+  infoframe->metadata_type = 0;
+
+  for (i = 0; i < 3; i++)
+    {
+      infoframe->display_primaries[i].x = chromaticity_to_u16 (primaries[i][0]);
+      infoframe->display_primaries[i].y = chromaticity_to_u16 (primaries[i][1]);
+    }
+  infoframe->white_point.x = chromaticity_to_u16 (0.3127);
+  infoframe->white_point.y = chromaticity_to_u16 (0.3290);
+
+  if (max_luminance <= 0.0f)
+    max_luminance = sdr_white;
+  infoframe->max_display_mastering_luminance =
+    (uint16_t) CLAMP (max_luminance + 0.5f, 1.0f, 65535.0f);
+  infoframe->min_display_mastering_luminance =
+    (uint16_t) CLAMP (min_luminance * 10000.0f + 0.5f, 0.0f, 65535.0f);
+
+  /* HDR surfaces can reach the monitor's peak; announcing that peak as the
+   * content's keeps the monitor from tone mapping, so PQ values are shown
+   * as they are, like on other systems. */
+  infoframe->max_cll = (uint16_t) CLAMP (max_luminance + 0.5f, 1.0f, 65535.0f);
+  if (output->hdr_caps.max_frame_avg_luminance > 0.0f)
+    infoframe->max_fall =
+      (uint16_t) CLAMP (output->hdr_caps.max_frame_avg_luminance + 0.5f,
+                        1.0f, 65535.0f);
+  else
+    infoframe->max_fall = infoframe->max_cll;
+}
+
+void
+meta_output_kms_set_hdr (MetaOutput    *output,
+                         MetaKmsUpdate *kms_update,
+                         float          sdr_white)
+{
+  MetaOutputKms *output_kms = output->driver_private;
+  MetaKmsConnector *kms_connector = output_kms->kms_connector;
+  const MetaKmsConnectorState *state;
+  gboolean enable = sdr_white > 0.0f;
+
+  state = meta_kms_connector_get_current_state (kms_connector);
+  if (!state)
+    return;
+
+  if (!meta_kms_connector_supports_bt2020_colorspace (kms_connector) ||
+      !meta_kms_connector_supports_hdr_metadata (kms_connector))
+    return;
+
+  /* Leave the connector alone when SDR was asked and it already is SDR, so
+   * that SDR users never see a property commit. */
+  if (!enable && !state->colorspace_is_bt2020 && !state->hdr_metadata_active)
+    return;
+
+  if (enable)
+    {
+      struct hdr_output_metadata metadata;
+
+      g_debug ("Enabling HDR on connector %s, SDR white %.0f cd/m²",
+               meta_kms_connector_get_name (kms_connector), sdr_white);
+
+      /* "max bpc" is an upper bound: only raise it if it would hold the
+       * link below 10 bits. */
+      if (state->max_bpc.supported && state->max_bpc.value < 10 &&
+          state->max_bpc.max_value >= 10)
+        meta_kms_connector_set_max_bpc (kms_connector, kms_update, 10);
+
+      fill_hdr_metadata (output, sdr_white, &metadata);
+      meta_kms_connector_set_bt2020_colorspace (kms_connector, kms_update,
+                                                TRUE);
+      meta_kms_connector_set_hdr_metadata (kms_connector, kms_update,
+                                           &metadata);
+    }
+  else
+    {
+      g_debug ("Disabling HDR on connector %s",
+               meta_kms_connector_get_name (kms_connector));
+
+      meta_kms_connector_set_bt2020_colorspace (kms_connector, kms_update,
+                                                FALSE);
+      meta_kms_connector_set_hdr_metadata (kms_connector, kms_update, NULL);
+    }
+}
+
 gboolean
 meta_output_kms_can_clone (MetaOutput *output,
                            MetaOutput *other_output)
@@ -388,6 +496,15 @@ meta_create_kms_output (MetaGpuKms        *gpu_kms,
   output->hotplug_mode_update = connector_state->hotplug_mode_update;
   output->supports_underscanning =
     meta_kms_connector_is_underscanning_supported (kms_connector);
+  output->supports_hdr_metadata =
+    meta_kms_connector_supports_hdr_metadata (kms_connector);
+  output->supports_bt2020_colorspace =
+    meta_kms_connector_supports_bt2020_colorspace (kms_connector);
+  if (connector_state->max_bpc.supported)
+    {
+      output->max_bpc_min = connector_state->max_bpc.min_value;
+      output->max_bpc_max = connector_state->max_bpc.max_value;
+    }
 
   meta_output_parse_edid (output, connector_state->edid_data);
 

@@ -21,6 +21,7 @@
 
 #include "config.h"
 
+#include "backends/meta-hdr.h"
 #include "wayland/meta-wayland-actor-surface.h"
 
 #include "backends/meta-backend-private.h"
@@ -186,6 +187,10 @@ meta_wayland_actor_surface_real_sync_actor_state (MetaWaylandActorSurface *actor
 
       meta_shaped_texture_set_texture (stex, surface->texture);
       meta_shaped_texture_set_snippet (stex, snippet);
+      meta_shaped_texture_set_color_conversion (stex,
+                                                surface->color.encoding ==
+                                                META_WAYLAND_COLOR_ENCODING_PQ_BT2020,
+                                                meta_hdr_get_sdr_white_level ());
       meta_shaped_texture_set_is_y_inverted (stex, is_y_inverted);
       meta_shaped_texture_set_buffer_scale (stex, surface->scale);
       cogl_clear_object (&snippet);

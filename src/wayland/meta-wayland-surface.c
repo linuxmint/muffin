@@ -493,6 +493,9 @@ meta_wayland_surface_state_set_default (MetaWaylandSurfaceState *state)
   state->has_new_viewport_src_rect = FALSE;
   state->has_new_viewport_dst_size = FALSE;
 
+  state->has_new_color_encoding = FALSE;
+  state->color_encoding = META_WAYLAND_COLOR_ENCODING_SDR;
+
   state->subsurface_placement_ops = NULL;
 }
 
@@ -624,6 +627,12 @@ meta_wayland_surface_state_merge_into (MetaWaylandSurfaceState *from,
       to->viewport_dst_width = from->viewport_dst_width;
       to->viewport_dst_height = from->viewport_dst_height;
       to->has_new_viewport_dst_size = TRUE;
+    }
+
+  if (from->has_new_color_encoding)
+    {
+      to->color_encoding = from->color_encoding;
+      to->has_new_color_encoding = TRUE;
     }
 
   if (to->buffer && to->buffer_destroy_handler_id == 0)
@@ -788,6 +797,9 @@ meta_wayland_surface_apply_state (MetaWaylandSurface      *surface,
       surface->viewport.dst_height = state->viewport_dst_height;
       surface->viewport.has_dst_size = surface->viewport.dst_width > 0;
     }
+
+  if (state->has_new_color_encoding)
+    surface->color.encoding = state->color_encoding;
 
   if (!cairo_region_is_empty (state->surface_damage) ||
       !cairo_region_is_empty (state->buffer_damage))
