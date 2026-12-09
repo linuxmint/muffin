@@ -415,7 +415,8 @@ is_output_assignment_changed (MetaOutput      *output,
                               MetaCrtcInfo   **crtc_infos,
                               unsigned int     n_crtc_infos,
                               MetaOutputInfo **output_infos,
-                              unsigned int     n_output_infos)
+                              unsigned int     n_output_infos,
+                              gboolean        *properties_changed)
 {
   MetaCrtc *assigned_crtc;
   gboolean output_is_found = FALSE;
@@ -431,11 +432,9 @@ is_output_assignment_changed (MetaOutput      *output,
       if (output->is_primary != output_info->is_primary)
         return TRUE;
 
-      if (output->is_presentation != output_info->is_presentation)
-        return TRUE;
-
-      if (output->is_underscanning != output_info->is_underscanning)
-        return TRUE;
+      if (output->is_presentation != output_info->is_presentation ||
+          output->is_underscanning != output_info->is_underscanning)
+        *properties_changed = TRUE;
 
       output_is_found = TRUE;
     }
@@ -479,7 +478,8 @@ is_assignments_changed (MetaMonitorManager *manager,
                         unsigned int        n_crtc_infos,
                         MetaOutputInfo    **output_infos,
                         unsigned int        n_output_infos,
-                        gboolean           *weak_change)
+                        gboolean           *weak_change,
+                        gboolean           *properties_changed)
 {
   MetaMonitorManagerXrandr *manager_xrandr =
     META_MONITOR_MANAGER_XRANDR (manager);
@@ -502,7 +502,8 @@ is_assignments_changed (MetaMonitorManager *manager,
                                         crtc_infos,
                                         n_crtc_infos,
                                         output_infos,
-                                        n_output_infos))
+                                        n_output_infos,
+                                        properties_changed))
         return TRUE;
     }
 
@@ -533,6 +534,25 @@ is_assignments_changed (MetaMonitorManager *manager,
     }
 
   return FALSE;
+}
+
+static void
+apply_output_assignments (MetaOutputInfo **outputs,
+                          unsigned int     n_outputs)
+{
+  unsigned int i;
+
+  for (i = 0; i < n_outputs; i++)
+    {
+      MetaOutputInfo *output_info = outputs[i];
+      MetaOutput *output = output_info->output;
+
+      output->is_primary = output_info->is_primary;
+      output->is_presentation = output_info->is_presentation;
+      output->is_underscanning = output_info->is_underscanning;
+
+      meta_output_xrandr_apply_mode (output);
+    }
 }
 
 static void
@@ -764,17 +784,7 @@ apply_crtc_assignments (MetaMonitorManager *manager,
         }
     }
 
-  for (i = 0; i < n_outputs; i++)
-    {
-      MetaOutputInfo *output_info = outputs[i];
-      MetaOutput *output = output_info->output;
-
-      output->is_primary = output_info->is_primary;
-      output->is_presentation = output_info->is_presentation;
-      output->is_underscanning = output_info->is_underscanning;
-
-      meta_output_xrandr_apply_mode (output);
-    }
+  apply_output_assignments (outputs, n_outputs);
 
   /* Disable outputs not mentioned in the list */
   for (l = meta_gpu_get_outputs (gpu); l; l = l->next)
@@ -921,6 +931,7 @@ meta_monitor_manager_xrandr_apply_monitors_config (MetaMonitorManager      *mana
   if (method != META_MONITORS_CONFIG_METHOD_VERIFY)
     {
       gboolean weak_change = FALSE;
+      gboolean properties_changed = FALSE;
 
       /*
        * If the assignment has not changed, we won't get any notification about
@@ -932,13 +943,16 @@ meta_monitor_manager_xrandr_apply_monitors_config (MetaMonitorManager      *mana
        * If we record a weak change it means that only UI scaling needs to be
        * updated and so that we don't have to reconfigure the CRTCs, but still
        * need to update the logical state.
+       * Output property changes alone (such as underscanning) are applied
+       * directly, as they don't trigger a notification either.
        */
       if (is_assignments_changed (manager,
                                   (MetaCrtcInfo **) crtc_infos->pdata,
                                   crtc_infos->len,
                                   (MetaOutputInfo **) output_infos->pdata,
                                   output_infos->len,
-                                  &weak_change))
+                                  &weak_change,
+                                  &properties_changed))
         {
           apply_crtc_assignments (manager,
                                   TRUE,
@@ -951,6 +965,16 @@ meta_monitor_manager_xrandr_apply_monitors_config (MetaMonitorManager      *mana
         }
       else
         {
+          if (properties_changed)
+            {
+              MetaMonitorManagerXrandr *manager_xrandr =
+                META_MONITOR_MANAGER_XRANDR (manager);
+
+              apply_output_assignments ((MetaOutputInfo **) output_infos->pdata,
+                                        output_infos->len);
+              XFlush (manager_xrandr->xdisplay);
+            }
+
           if (weak_change)
             maybe_update_ui_scaling_factor (manager, config);
 
