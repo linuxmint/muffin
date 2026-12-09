@@ -1,3 +1,11 @@
+muffin (6.8.8) adrien; urgency=medium
+
+  [ Michael Webster ]
+  * meta-shaped-texture.c: Reset pipelines when the texture size changes
+  * place.c: Ignore off-screen requested positions on scaled X11 clients
+
+ -- Clement Lefebvre <root@linuxmint.com>  Wed, 09 Dec 2026 14:47:27 +0000
+
 muffin (6.8.7) adrien; urgency=medium
 
   [ Michael Webster ]
