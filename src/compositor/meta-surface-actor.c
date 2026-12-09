@@ -308,7 +308,7 @@ meta_surface_actor_cull_out (MetaCullable   *cullable,
   MetaSurfaceActor *surface_actor = META_SURFACE_ACTOR (cullable);
   MetaSurfaceActorPrivate *priv =
     meta_surface_actor_get_instance_private (surface_actor);
-  uint8_t opacity = clutter_actor_get_opacity (CLUTTER_ACTOR (cullable));
+  uint8_t opacity = clutter_actor_get_paint_opacity (CLUTTER_ACTOR (cullable));
 
   /* Subsurface actors of layer surfaces are nested as children rather than
    * flattened into a window actor; they paint above our own content, so
