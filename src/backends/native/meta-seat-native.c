@@ -1493,6 +1493,7 @@ evdev_add_device (MetaSeatNative         *seat,
   _clutter_input_device_set_stage (device, CLUTTER_STAGE (stage));
 
   seat->devices = g_slist_prepend (seat->devices, device);
+  meta_seat_native_sync_leds (seat);
 
   /* Clutter assumes that device types are exclusive in the
    * ClutterInputDevice API */
@@ -3331,6 +3332,8 @@ meta_seat_native_set_keyboard_layout_index (MetaSeatNative     *seat,
   xkb_state_update_mask (state, depressed_mods, latched_mods, locked_mods, 0, 0, idx);
 
   seat->layout_idx = idx;
+
+  meta_seat_native_sync_leds (seat);
 }
 
 /**
