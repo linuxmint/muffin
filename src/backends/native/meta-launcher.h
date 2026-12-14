@@ -27,6 +27,8 @@ typedef struct _MetaLauncher MetaLauncher;
 MetaLauncher     *meta_launcher_new                     (GError       **error);
 void              meta_launcher_free                    (MetaLauncher  *self);
 
+void              meta_launcher_release_control         (MetaLauncher  *self);
+
 gboolean          meta_launcher_activate_session        (MetaLauncher  *self,
                                                          GError       **error);
 

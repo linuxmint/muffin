@@ -303,6 +303,9 @@ static void
 meta_finalize (void)
 {
   MetaDisplay *display = meta_get_display ();
+#ifdef HAVE_NATIVE_BACKEND
+  MetaBackend *backend = meta_get_backend ();
+#endif
 
   if (display)
     meta_display_close (display,
@@ -311,6 +314,16 @@ meta_finalize (void)
 #ifdef HAVE_WAYLAND
   if (meta_is_wayland_compositor ())
     meta_wayland_finalize ();
+#endif
+
+#ifdef HAVE_NATIVE_BACKEND
+  if (META_IS_BACKEND_NATIVE (backend))
+    {
+      MetaLauncher *launcher =
+        meta_backend_native_get_launcher (META_BACKEND_NATIVE (backend));
+
+      meta_launcher_release_control (launcher);
+    }
 #endif
 }
 

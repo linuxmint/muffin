@@ -659,6 +659,15 @@ meta_launcher_new (GError **error)
 }
 
 void
+meta_launcher_release_control (MetaLauncher *self)
+{
+  g_autoptr (GError) error = NULL;
+
+  if (!login1_session_call_release_control_sync (self->session_proxy, NULL, &error))
+    g_warning ("Could not release session control: %s", error->message);
+}
+
+void
 meta_launcher_free (MetaLauncher *self)
 {
   g_free (self->seat_id);
