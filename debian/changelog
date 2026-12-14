@@ -1,3 +1,12 @@
+muffin (6.8.9) adrien; urgency=medium
+
+  [ Michael Webster ]
+  * x11: Fix "Adjust for TV" (underscan) not applying or updating correctly
+  * meta-seat-native.c: Fix keyboard LED sync
+  * main.c: Release logind session control before exiting
+
+ -- Clement Lefebvre <root@linuxmint.com>  Mon, 14 Dec 2026 13:50:02 +0000
+
 muffin (6.8.8) adrien; urgency=medium
 
   [ Michael Webster ]
