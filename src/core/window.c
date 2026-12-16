@@ -4214,7 +4214,7 @@ meta_window_activate_full (MetaWindow     *window,
             }
         }
     }
-  else if (window->transient_for != NULL)
+  else if (window->transient_for != NULL && !window->on_all_workspaces)
     {
       /* Move transients to current workspace - preference dialogs should appear over
          the source window.  */
@@ -5591,7 +5591,9 @@ static gboolean
 change_workspace_foreach (MetaWindow *window,
                           void       *data)
 {
-  meta_window_change_workspace_without_transients (window, data);
+  if (!window->on_all_workspaces)
+    meta_window_change_workspace_without_transients (window, data);
+
   return TRUE;
 }
 
