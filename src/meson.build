@@ -44,6 +44,7 @@ endif
 if have_egl
   muffin_pkg_deps += [
     egl_dep,
+    libdrm_dep,
   ]
 endif
 
@@ -119,7 +120,6 @@ endif
 
 if have_native_backend
   muffin_pkg_private_deps += [
-    libdrm_dep,
     libinput_dep,
     gudev_dep,
     libgbm_dep,
