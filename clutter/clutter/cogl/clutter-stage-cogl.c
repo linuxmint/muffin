@@ -49,6 +49,9 @@
 #include "clutter-stage-view-private.h"
 
 #define MAX_STACK_RECTS 256
+#define TRIPLE_BUFFERING_COOLDOWN_BASE_US (G_USEC_PER_SEC)
+#define TRIPLE_BUFFERING_COOLDOWN_MAX_US (16 * G_USEC_PER_SEC)
+#define TRIPLE_BUFFERING_PROBE_VERIFY_FRAMES 2
 
 typedef struct _ClutterStageViewCoglPrivate
 {
@@ -87,6 +90,183 @@ clutter_stage_cogl_unrealize (ClutterStageWindow *stage_window)
   CLUTTER_NOTE (BACKEND, "Unrealizing Cogl stage [%p]", stage_window);
 }
 
+static void
+clutter_stage_cogl_set_triple_buffering_active (ClutterStageCogl *stage_cogl,
+                                                gboolean          active,
+                                                const char       *reason)
+{
+  if (stage_cogl->triple_buffering_active == active)
+    return;
+
+  stage_cogl->triple_buffering_active = active;
+  stage_cogl->on_time_elapsed_us = 0;
+
+  if (active && stage_cogl->probe_verify_frames_remaining > 0)
+    {
+      stage_cogl->probe_verify_frames_remaining = 0;
+      stage_cogl->triple_buffering_cooldown_us =
+        MIN (stage_cogl->triple_buffering_cooldown_us * 2,
+             TRIPLE_BUFFERING_COOLDOWN_MAX_US);
+    }
+
+  if (stage_cogl->debug_triple_buffering)
+    {
+      g_message ("Dynamic triple buffering %s (reason=%s, pending_swaps=%d, "
+                 "cooldown_ms=%" G_GINT64_FORMAT ", "
+                 "double=%" G_GUINT64_FORMAT ", triple=%" G_GUINT64_FORMAT ", "
+                 "full_redraw_fallbacks=%" G_GUINT64_FORMAT ")",
+                 active ? "2 -> 3" : "3 -> 2",
+                 reason,
+                 stage_cogl->pending_swaps,
+                 stage_cogl->triple_buffering_cooldown_us / 1000,
+                 stage_cogl->frames_double_buffered,
+                 stage_cogl->frames_triple_buffered,
+                 stage_cogl->full_redraw_fallbacks);
+    }
+}
+
+void
+_clutter_stage_cogl_reset_triple_buffering (ClutterStageCogl *stage_cogl)
+{
+  stage_cogl->triple_buffering_probe_double = FALSE;
+  stage_cogl->probe_verify_frames_remaining = 0;
+  stage_cogl->on_time_elapsed_us = 0;
+  stage_cogl->triple_buffering_cooldown_us = TRIPLE_BUFFERING_COOLDOWN_BASE_US;
+  stage_cogl->debug_fps_window_start_us = 0;
+  stage_cogl->debug_fps_max_delta_us = 0;
+  stage_cogl->debug_fps_frames = 0;
+  stage_cogl->debug_fps_triple_frames = 0;
+  stage_cogl->last_update_time = -1;
+  clutter_stage_cogl_set_triple_buffering_active (stage_cogl,
+                                                  FALSE,
+                                                  "views_rebuilt");
+}
+
+void
+_clutter_stage_cogl_note_swap_submitted (ClutterStageCogl *stage_cogl)
+{
+  stage_cogl->pending_swaps++;
+  if (stage_cogl->pending_swaps >= 2)
+    {
+      stage_cogl->frames_triple_buffered++;
+      clutter_stage_cogl_set_triple_buffering_active (stage_cogl,
+                                                      TRUE,
+                                                      "pending_flip_at_deadline");
+    }
+  else
+    {
+      stage_cogl->frames_double_buffered++;
+    }
+}
+
+static gint64
+clutter_stage_cogl_get_refresh_interval (ClutterStageCogl *stage_cogl)
+{
+  float refresh_rate;
+
+  refresh_rate = stage_cogl->refresh_rate;
+  if (refresh_rate <= 0.0)
+    refresh_rate = clutter_get_default_frame_rate ();
+
+  return (gint64) (0.5 + G_USEC_PER_SEC / refresh_rate);
+}
+
+static void
+clutter_stage_cogl_update_debug_fps (ClutterStageCogl *stage_cogl,
+                                     gint64            prev_presentation_time)
+{
+  gint64 presentation_time = stage_cogl->last_presentation_time;
+  gint64 delta_us;
+  gint64 elapsed_us;
+
+  if (!stage_cogl->debug_triple_buffering)
+    return;
+
+  if (presentation_time <= 0 ||
+      prev_presentation_time <= 0 ||
+      presentation_time <= prev_presentation_time)
+    {
+      stage_cogl->debug_fps_window_start_us = presentation_time;
+      stage_cogl->debug_fps_max_delta_us = 0;
+      stage_cogl->debug_fps_frames = 0;
+      stage_cogl->debug_fps_triple_frames = 0;
+      return;
+    }
+
+  delta_us = presentation_time - prev_presentation_time;
+  if (delta_us > G_USEC_PER_SEC)
+    {
+      stage_cogl->debug_fps_window_start_us = presentation_time;
+      stage_cogl->debug_fps_max_delta_us = 0;
+      stage_cogl->debug_fps_frames = 0;
+      stage_cogl->debug_fps_triple_frames = 0;
+      return;
+    }
+
+  if (stage_cogl->debug_fps_window_start_us <= 0)
+    stage_cogl->debug_fps_window_start_us = prev_presentation_time;
+
+  stage_cogl->debug_fps_frames++;
+  if (stage_cogl->triple_buffering_active)
+    stage_cogl->debug_fps_triple_frames++;
+  if (delta_us > stage_cogl->debug_fps_max_delta_us)
+    stage_cogl->debug_fps_max_delta_us = delta_us;
+
+  elapsed_us = presentation_time - stage_cogl->debug_fps_window_start_us;
+  if (elapsed_us >= G_USEC_PER_SEC)
+    {
+      double measured_fps =
+        ((double) stage_cogl->debug_fps_frames * G_USEC_PER_SEC) /
+        (double) elapsed_us;
+
+      g_message ("Dynamic triple buffering pacing: %.2f fps "
+                 "(target=%.2f Hz, frames=%u, triple_frames=%u, "
+                 "max_frame_ms=%.2f)",
+                 measured_fps,
+                 stage_cogl->refresh_rate,
+                 stage_cogl->debug_fps_frames,
+                 stage_cogl->debug_fps_triple_frames,
+                 (double) stage_cogl->debug_fps_max_delta_us / 1000.0);
+
+      stage_cogl->debug_fps_window_start_us = presentation_time;
+      stage_cogl->debug_fps_max_delta_us = 0;
+      stage_cogl->debug_fps_frames = 0;
+      stage_cogl->debug_fps_triple_frames = 0;
+    }
+}
+
+static void
+clutter_stage_cogl_update_triple_buffering_cooldown (ClutterStageCogl *stage_cogl,
+                                                     gint64            prev_presentation_time)
+{
+  gint64 refresh_interval;
+  gint64 presentation_delta;
+
+  if (!stage_cogl->triple_buffering_active || stage_cogl->pending_swaps <= 0)
+    return;
+
+  refresh_interval = clutter_stage_cogl_get_refresh_interval (stage_cogl);
+  if (prev_presentation_time <= 0 ||
+      stage_cogl->last_presentation_time <= prev_presentation_time ||
+      refresh_interval <= 0)
+    return;
+
+  presentation_delta = stage_cogl->last_presentation_time - prev_presentation_time;
+  if (presentation_delta <= refresh_interval + refresh_interval / 4)
+    {
+      stage_cogl->on_time_elapsed_us += presentation_delta;
+      if (stage_cogl->on_time_elapsed_us >= stage_cogl->triple_buffering_cooldown_us)
+        {
+          stage_cogl->triple_buffering_probe_double = TRUE;
+          stage_cogl->on_time_elapsed_us = 0;
+        }
+    }
+  else
+    {
+      stage_cogl->on_time_elapsed_us = 0;
+    }
+}
+
 void
 _clutter_stage_cogl_presented (ClutterStageCogl *stage_cogl,
                                CoglFrameEvent    frame_event,
@@ -95,37 +275,75 @@ _clutter_stage_cogl_presented (ClutterStageCogl *stage_cogl,
 
   if (frame_event == COGL_FRAME_EVENT_SYNC)
     {
-      /* Early versions of the swap_event implementation in Mesa
-       * deliver BufferSwapComplete event when not selected for,
-       * so if we get a swap event we aren't expecting, just ignore it.
-       *
-       * https://bugs.freedesktop.org/show_bug.cgi?id=27962
-       *
-       * FIXME: This issue can be hidden inside Cogl so we shouldn't
-       * need to care about this bug here.
-       */
       if (stage_cogl->pending_swaps > 0)
         stage_cogl->pending_swaps--;
+
+      if (stage_cogl->pending_swaps == 0)
+        {
+          if (stage_cogl->triple_buffering_probe_double)
+            {
+              stage_cogl->triple_buffering_probe_double = FALSE;
+              stage_cogl->probe_verify_frames_remaining =
+                TRIPLE_BUFFERING_PROBE_VERIFY_FRAMES;
+              stage_cogl->on_time_elapsed_us = 0;
+              clutter_stage_cogl_set_triple_buffering_active (stage_cogl,
+                                                              FALSE,
+                                                              "stability_window_reached");
+            }
+          else
+            {
+              stage_cogl->on_time_elapsed_us = 0;
+              if (stage_cogl->probe_verify_frames_remaining > 0)
+                {
+                  stage_cogl->probe_verify_frames_remaining--;
+                  if (stage_cogl->probe_verify_frames_remaining == 0)
+                    stage_cogl->triple_buffering_cooldown_us =
+                      TRIPLE_BUFFERING_COOLDOWN_BASE_US;
+                }
+              else if (stage_cogl->triple_buffering_active)
+                {
+                  stage_cogl->triple_buffering_cooldown_us =
+                    TRIPLE_BUFFERING_COOLDOWN_BASE_US;
+                }
+              clutter_stage_cogl_set_triple_buffering_active (stage_cogl,
+                                                              FALSE,
+                                                              "idle_queue_drained");
+            }
+        }
     }
   else if (frame_event == COGL_FRAME_EVENT_COMPLETE)
     {
       gint64 presentation_time_cogl = frame_info->presentation_time;
+      gint64 prev_presentation_time = stage_cogl->last_presentation_time;
 
       if (presentation_time_cogl != 0)
         {
-          ClutterBackend *backend = stage_cogl->backend;
-          CoglContext *context = clutter_backend_get_cogl_context (backend);
-          gint64 current_time_cogl = cogl_get_clock_time (context);
-          gint64 now = g_get_monotonic_time ();
+          if (stage_cogl->backend != NULL)
+            {
+              ClutterBackend *backend = stage_cogl->backend;
+              CoglContext *context = clutter_backend_get_cogl_context (backend);
+              gint64 current_time_cogl = cogl_get_clock_time (context);
+              gint64 now = g_get_monotonic_time ();
 
-          stage_cogl->last_presentation_time =
-            now + (presentation_time_cogl - current_time_cogl) / 1000;
+              stage_cogl->last_presentation_time =
+                now + (presentation_time_cogl - current_time_cogl) / 1000;
+            }
+          else
+            {
+              stage_cogl->last_presentation_time = presentation_time_cogl / 1000;
+            }
         }
 
-      stage_cogl->refresh_rate = frame_info->refresh_rate;
+      if (frame_info->refresh_rate > 0.0f)
+        stage_cogl->refresh_rate = frame_info->refresh_rate;
+      clutter_stage_cogl_update_debug_fps (stage_cogl,
+                                           prev_presentation_time);
+      clutter_stage_cogl_update_triple_buffering_cooldown (stage_cogl,
+                                                           prev_presentation_time);
     }
 
-  _clutter_stage_presented (stage_cogl->wrapper, frame_event, frame_info);
+  if (stage_cogl->wrapper != NULL)
+    _clutter_stage_presented (stage_cogl->wrapper, frame_event, frame_info);
 
   if (frame_event == COGL_FRAME_EVENT_COMPLETE &&
       stage_cogl->update_time != -1)
@@ -164,8 +382,9 @@ clutter_stage_cogl_schedule_update (ClutterStageWindow *stage_window,
 {
   ClutterStageCogl *stage_cogl = CLUTTER_STAGE_COGL (stage_window);
   gint64 now;
-  float refresh_rate;
+  gint effective_sync_delay;
   gint64 refresh_interval;
+  int64_t sync_delay_us;
   int64_t min_render_time_allowed;
   int64_t max_render_time_allowed;
   int64_t next_presentation_time;
@@ -177,29 +396,34 @@ clutter_stage_cogl_schedule_update (ClutterStageWindow *stage_window,
 
   now = g_get_monotonic_time ();
 
-  if (sync_delay < 0)
+  if (sync_delay < 0 &&
+      (stage_cogl->pending_swaps == 0 ||
+       !_clutter_stage_window_supports_triple_buffering (stage_window)))
     {
       stage_cogl->update_time = now;
+      stage_cogl->next_presentation_time = -1;
       return;
     }
 
-  refresh_rate = stage_cogl->refresh_rate;
-  if (refresh_rate <= 0.0)
-    refresh_rate = clutter_get_default_frame_rate ();
+  effective_sync_delay = MAX (sync_delay, 0);
 
-  refresh_interval = (gint64) (0.5 + G_USEC_PER_SEC / refresh_rate);
+  refresh_interval = clutter_stage_cogl_get_refresh_interval (stage_cogl);
   if (refresh_interval == 0)
     {
       stage_cogl->update_time = now;
       return;
     }
 
+  sync_delay_us = MIN ((int64_t) 1000 * effective_sync_delay,
+                       refresh_interval / 4);
   min_render_time_allowed = refresh_interval / 2;
-  max_render_time_allowed = refresh_interval - 1000 * sync_delay;
+  max_render_time_allowed = refresh_interval - sync_delay_us;
 
-  /* Be robust in the case of incredibly bogus refresh rate */
   if (max_render_time_allowed <= 0)
     {
+      float refresh_rate = stage_cogl->refresh_rate > 0.0
+                           ? stage_cogl->refresh_rate
+                           : clutter_get_default_frame_rate ();
       g_warning ("Unsupported monitor refresh rate detected. "
                  "(Refresh rate: %.3f, refresh interval: %" G_GINT64_FORMAT ")",
                  refresh_rate,
@@ -213,9 +437,6 @@ clutter_stage_cogl_schedule_update (ClutterStageWindow *stage_window,
 
   next_presentation_time = stage_cogl->last_presentation_time + refresh_interval;
 
-  /* Get next_presentation_time closer to its final value, to reduce
-   * the number of while iterations below.
-   */
   if (next_presentation_time < now)
     {
       int64_t last_virtual_presentation_time = now - now % refresh_interval;
@@ -231,7 +452,12 @@ clutter_stage_cogl_schedule_update (ClutterStageWindow *stage_window,
 
   stage_cogl->update_time = next_presentation_time - max_render_time_allowed;
 
-  if (stage_cogl->update_time == stage_cogl->last_update_time)
+  if (stage_cogl->last_update_time != -1 &&
+      stage_cogl->last_update_time > now + 2 * refresh_interval)
+    stage_cogl->last_update_time = -1;
+
+  while (stage_cogl->last_update_time != -1 &&
+         stage_cogl->update_time <= stage_cogl->last_update_time)
     {
       stage_cogl->update_time += refresh_interval;
       next_presentation_time += refresh_interval;
@@ -245,8 +471,15 @@ clutter_stage_cogl_get_update_time (ClutterStageWindow *stage_window)
 {
   ClutterStageCogl *stage_cogl = CLUTTER_STAGE_COGL (stage_window);
 
-  if (stage_cogl->pending_swaps)
-    return -1; /* in the future, indefinite */
+  if (stage_cogl->pending_swaps == 0)
+    return stage_cogl->update_time;
+
+  if (stage_cogl->pending_swaps >= 2 ||
+      stage_cogl->triple_buffering_probe_double)
+    return -1;
+
+  if (!_clutter_stage_window_supports_triple_buffering (stage_window))
+    return -1;
 
   return stage_cogl->update_time;
 }
@@ -278,6 +511,14 @@ clutter_stage_cogl_get_next_presentation_time (ClutterStageWindow *stage_window)
       stage_cogl->update_time = -1;
       clutter_stage_cogl_schedule_update (stage_window,
                                           stage_cogl->last_sync_delay);
+    }
+
+  if (stage_cogl->next_presentation_time > 0 &&
+      stage_cogl->pending_swaps > 0)
+    {
+      return stage_cogl->next_presentation_time +
+             stage_cogl->pending_swaps *
+             clutter_stage_cogl_get_refresh_interval (stage_cogl);
     }
 
   return stage_cogl->next_presentation_time;
@@ -606,6 +847,8 @@ clutter_stage_cogl_redraw_view (ClutterStageWindow *stage_window,
   else
     is_full_redraw = FALSE;
 
+  _clutter_stage_window_prepare_view_redraw (stage_window, view);
+
   if (has_buffer_age)
     {
       buffer_age = cogl_onscreen_get_buffer_age (COGL_ONSCREEN (onscreen));
@@ -615,6 +858,7 @@ clutter_stage_cogl_redraw_view (ClutterStageWindow *stage_window,
           CLUTTER_NOTE (CLIPPING,
                         "Invalid back buffer(age=%d): forcing full redraw\n",
                         buffer_age);
+          stage_cogl->full_redraw_fallbacks++;
           use_clipped_redraw = FALSE;
         }
     }
@@ -666,6 +910,8 @@ clutter_stage_cogl_redraw_view (ClutterStageWindow *stage_window,
   g_return_val_if_fail (!cairo_region_is_empty (fb_clip_region), FALSE);
 
   swap_with_damage = FALSE;
+  _clutter_stage_window_prepare_view_redraw (stage_window, view);
+
   if (has_buffer_age)
     {
       clutter_damage_history_record (view_priv->damage_history,
@@ -860,11 +1106,8 @@ clutter_stage_cogl_redraw (ClutterStageWindow *stage_window)
 
   if (swap_event)
     {
-      /* If we have swap buffer events then cogl_onscreen_swap_buffers
-       * will return immediately and we need to track that there is a
-       * swap in progress... */
       if (clutter_feature_available (CLUTTER_FEATURE_SWAP_EVENTS))
-        stage_cogl->pending_swaps++;
+        _clutter_stage_cogl_note_swap_submitted (stage_cogl);
     }
 
   stage_cogl->frame_count++;
@@ -930,7 +1173,16 @@ _clutter_stage_cogl_init (ClutterStageCogl *stage)
   stage->refresh_rate = 0.0;
 
   stage->update_time = -1;
+  stage->last_update_time = -1;
   stage->next_presentation_time = -1;
+
+  stage->triple_buffering_active = FALSE;
+  stage->triple_buffering_probe_double = FALSE;
+  stage->probe_verify_frames_remaining = 0;
+  stage->on_time_elapsed_us = 0;
+  stage->triple_buffering_cooldown_us = TRIPLE_BUFFERING_COOLDOWN_BASE_US;
+  stage->debug_triple_buffering =
+    g_strcmp0 (g_getenv ("MUFFIN_DEBUG_TRIPLE_BUFFERING"), "1") == 0;
 }
 
 static void
