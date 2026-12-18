@@ -4324,7 +4324,7 @@ meta_window_x11_can_unredirect (MetaWindowX11 *window_x11)
   if (window->shape_region != NULL)
     return FALSE;
 
-  if (!window->monitor)
+  if (!meta_window_is_monitor_sized (window))
     return FALSE;
 
   if (has_requested_bypass_compositor (window_x11))
