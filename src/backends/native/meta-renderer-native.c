@@ -201,6 +201,7 @@ typedef struct _MetaOnscreenNative
   struct {
     struct gbm_surface *surface;
     MetaDrmBuffer *current_fb;
+    MetaDrmBuffer *posted_fb;
     MetaDrmBuffer *next_fb;
   } gbm;
 
@@ -216,11 +217,16 @@ typedef struct _MetaOnscreenNative
 
   gboolean pending_set_crtc;
 
-  int64_t pending_queue_swap_notify_frame_count;
+  int64_t posted_frame_counter;
+  int64_t next_frame_counter;
+  int64_t discarded_next_frame_counter;
   int64_t pending_swap_notify_frame_count;
 
   MetaRendererView *view;
   int total_pending_flips;
+  gboolean gbm_supports_triple_buffering;
+  gboolean gbm_triple_buffering_checked;
+  gboolean direct_scanout_active;
 
   uint64_t logged_scanout_modifier;
   gboolean logged_scanout_reject;
@@ -235,9 +241,11 @@ struct _MetaRendererNative
 
   MetaGles3 *gles3;
 
-  /* Renderer-wide default only; each gpu data carries the value actually
-   * used for its device. */
   gboolean use_modifiers;
+  gboolean triple_buffering_enabled;
+  gboolean debug_triple_buffering;
+  gboolean paused;
+  uint64_t discarded_queued_frames;
 
   GHashTable *gpu_datas;
 
@@ -291,6 +299,9 @@ cogl_pixel_format_from_drm_format (uint32_t               drm_format,
 
 static void
 meta_renderer_native_queue_modes_reset (MetaRendererNative *renderer_native);
+
+static void
+meta_onscreen_native_maybe_post_next_fb (CoglOnscreen *onscreen);
 
 static void
 meta_renderer_native_gpu_data_free (MetaRendererNativeGpuData *renderer_gpu_data)
@@ -800,21 +811,19 @@ free_current_bo (CoglOnscreen *onscreen)
 }
 
 static void
-meta_onscreen_native_queue_swap_notify (CoglOnscreen *onscreen)
+meta_onscreen_native_queue_swap_notify_for_frame (CoglOnscreen *onscreen,
+                                                  int64_t       frame_count)
 {
-  CoglOnscreenEGL *onscreen_egl =  onscreen->winsys;
+  CoglOnscreenEGL *onscreen_egl = onscreen->winsys;
   MetaOnscreenNative *onscreen_native = onscreen_egl->platform;
   MetaRendererNative *renderer_native = onscreen_native->renderer_native;
 
-  onscreen_native->pending_swap_notify_frame_count =
-    onscreen_native->pending_queue_swap_notify_frame_count;
+  if (frame_count > onscreen_native->pending_swap_notify_frame_count)
+    onscreen_native->pending_swap_notify_frame_count = frame_count;
 
   if (onscreen_native->pending_swap_notify)
     return;
 
-  /* We only want to notify that the swap is complete when the
-   * application calls cogl_context_dispatch so instead of
-   * immediately notifying we queue an idle callback */
   if (!renderer_native->swap_notify_idle)
     {
       CoglFramebuffer *framebuffer = COGL_FRAMEBUFFER (onscreen);
@@ -828,12 +837,6 @@ meta_onscreen_native_queue_swap_notify (CoglOnscreen *onscreen)
                                       NULL);
     }
 
-  /*
-   * The framebuffer will have its own referenc while the swap notify is
-   * pending. Otherwise when destroying the view would drop the pending
-   * notification with if the destruction happens before the idle callback
-   * is invoked.
-   */
   cogl_object_ref (onscreen);
   onscreen_native->pending_swap_notify = TRUE;
 }
@@ -1101,15 +1104,32 @@ swap_secondary_drm_fb (CoglOnscreen *onscreen)
 static void
 meta_onscreen_native_swap_drm_fb (CoglOnscreen *onscreen)
 {
-  CoglOnscreenEGL *onscreen_egl =  onscreen->winsys;
+  CoglOnscreenEGL *onscreen_egl = onscreen->winsys;
   MetaOnscreenNative *onscreen_native = onscreen_egl->platform;
 
   free_current_bo (onscreen);
 
-  g_set_object (&onscreen_native->gbm.current_fb, onscreen_native->gbm.next_fb);
-  g_clear_object (&onscreen_native->gbm.next_fb);
+  g_set_object (&onscreen_native->gbm.current_fb, onscreen_native->gbm.posted_fb);
+  g_clear_object (&onscreen_native->gbm.posted_fb);
 
   swap_secondary_drm_fb (onscreen);
+}
+
+static CoglFrameInfo *
+find_pending_frame_info (CoglOnscreen *onscreen,
+                         int64_t       frame_counter)
+{
+  GList *l;
+
+  for (l = onscreen->pending_frame_infos.head; l; l = l->next)
+    {
+      CoglFrameInfo *info = l->data;
+
+      if (info->global_frame_counter == frame_counter)
+        return info;
+    }
+
+  return NULL;
 }
 
 static void
@@ -1121,7 +1141,7 @@ notify_view_crtc_presented (MetaRendererView *view,
   CoglFramebuffer *framebuffer =
     clutter_stage_view_get_onscreen (stage_view);
   CoglOnscreen *onscreen = COGL_ONSCREEN (framebuffer);
-  CoglOnscreenEGL *onscreen_egl =  onscreen->winsys;
+  CoglOnscreenEGL *onscreen_egl = onscreen->winsys;
   MetaOnscreenNative *onscreen_native = onscreen_egl->platform;
   MetaRendererNative *renderer_native = onscreen_native->renderer_native;
   MetaGpuKms *render_gpu = onscreen_native->render_gpu;
@@ -1130,18 +1150,14 @@ notify_view_crtc_presented (MetaRendererView *view,
   float refresh_rate;
   MetaGpuKms *gpu_kms;
 
-  /* Only keep the frame info for the fastest CRTC in use, which may not be
-   * the first one to complete a flip. By only telling the compositor about the
-   * fastest monitor(s) we direct it to produce new frames fast enough to
-   * satisfy all monitors.
-   */
-  frame_info = g_queue_peek_tail (&onscreen->pending_frame_infos);
+  frame_info = find_pending_frame_info (onscreen,
+                                        onscreen_native->posted_frame_counter);
 
   crtc = meta_crtc_kms_from_kms_crtc (kms_crtc);
   refresh_rate = crtc && crtc->config ?
                  crtc->config->mode->refresh_rate :
                  0.0f;
-  if (refresh_rate >= frame_info->refresh_rate)
+  if (frame_info && refresh_rate >= frame_info->refresh_rate)
     {
       frame_info->presentation_time = time_ns;
       frame_info->refresh_rate = refresh_rate;
@@ -1160,8 +1176,16 @@ notify_view_crtc_presented (MetaRendererView *view,
   if (onscreen_native->total_pending_flips == 0)
     {
       MetaRendererNativeGpuData *renderer_gpu_data;
+      int64_t completed_frame_counter = onscreen_native->posted_frame_counter;
 
-      meta_onscreen_native_queue_swap_notify (onscreen);
+      if (onscreen_native->discarded_next_frame_counter > completed_frame_counter)
+        {
+          completed_frame_counter = onscreen_native->discarded_next_frame_counter;
+          onscreen_native->discarded_next_frame_counter = -1;
+        }
+
+      meta_onscreen_native_queue_swap_notify_for_frame (onscreen,
+                                                        completed_frame_counter);
 
       renderer_gpu_data =
         meta_renderer_native_get_gpu_data (renderer_native,
@@ -1170,6 +1194,7 @@ notify_view_crtc_presented (MetaRendererView *view,
         {
         case META_RENDERER_NATIVE_MODE_GBM:
           meta_onscreen_native_swap_drm_fb (onscreen);
+          meta_onscreen_native_maybe_post_next_fb (onscreen);
           break;
 #ifdef HAVE_EGL_DEVICE
         case META_RENDERER_NATIVE_MODE_EGL_DEVICE:
@@ -1308,8 +1333,20 @@ custom_egl_stream_page_flip (gpointer custom_page_flip_data,
 static void
 dummy_power_save_page_flip (CoglOnscreen *onscreen)
 {
+  CoglOnscreenEGL *onscreen_egl = onscreen->winsys;
+  MetaOnscreenNative *onscreen_native = onscreen_egl->platform;
+  int64_t completed_frame_counter = onscreen_native->posted_frame_counter;
+
+  if (onscreen_native->discarded_next_frame_counter > completed_frame_counter)
+    {
+      completed_frame_counter = onscreen_native->discarded_next_frame_counter;
+      onscreen_native->discarded_next_frame_counter = -1;
+    }
+
   meta_onscreen_native_swap_drm_fb (onscreen);
-  meta_onscreen_native_queue_swap_notify (onscreen);
+  meta_onscreen_native_queue_swap_notify_for_frame (onscreen,
+                                                    completed_frame_counter);
+  meta_onscreen_native_maybe_post_next_fb (onscreen);
 }
 
 static gboolean
@@ -1374,7 +1411,7 @@ meta_onscreen_native_flip_crtc (CoglOnscreen     *onscreen,
     case META_RENDERER_NATIVE_MODE_GBM:
       if (gpu_kms == render_gpu)
         {
-          fb_id = meta_drm_buffer_get_fb_id (onscreen_native->gbm.next_fb);
+          fb_id = meta_drm_buffer_get_fb_id (onscreen_native->gbm.posted_fb);
         }
       else
         {
@@ -1467,6 +1504,91 @@ meta_onscreen_native_flip_crtcs (CoglOnscreen  *onscreen,
     }
 }
 
+static gboolean
+meta_onscreen_native_can_triple_buffer (CoglOnscreen *onscreen)
+{
+  CoglOnscreenEGL *onscreen_egl = onscreen->winsys;
+  MetaOnscreenNative *onscreen_native = onscreen_egl->platform;
+  MetaRendererNative *renderer_native = onscreen_native->renderer_native;
+  MetaRenderer *renderer = META_RENDERER (renderer_native);
+  MetaBackend *backend = meta_renderer_get_backend (renderer);
+  MetaMonitorManager *monitor_manager =
+    meta_backend_get_monitor_manager (backend);
+  MetaRendererNativeGpuData *renderer_gpu_data;
+
+  if (!renderer_native->triple_buffering_enabled ||
+      renderer_native->paused ||
+      renderer_native->power_save_page_flip_source_id != 0 ||
+      !meta_renderer_is_hardware_accelerated (renderer))
+    return FALSE;
+
+  if (onscreen_native->secondary_gpu_state != NULL ||
+      onscreen_native->direct_scanout_active)
+    return FALSE;
+
+  if (!onscreen_native->gbm_supports_triple_buffering)
+    return FALSE;
+
+  if (monitor_manager &&
+      meta_monitor_manager_get_power_save_mode (monitor_manager) != META_POWER_SAVE_ON)
+    return FALSE;
+
+  renderer_gpu_data =
+    meta_renderer_native_get_gpu_data (renderer_native,
+                                       onscreen_native->render_gpu);
+  if (!renderer_gpu_data ||
+      renderer_gpu_data->mode != META_RENDERER_NATIVE_MODE_GBM)
+    return FALSE;
+
+  return TRUE;
+}
+
+static void
+meta_onscreen_native_check_gbm_triple_buffering (CoglOnscreen *onscreen)
+{
+  CoglOnscreenEGL *onscreen_egl = onscreen->winsys;
+  MetaOnscreenNative *onscreen_native = onscreen_egl->platform;
+
+  if (!onscreen_native->gbm_supports_triple_buffering ||
+      onscreen_native->gbm_triple_buffering_checked)
+    return;
+
+  if (!onscreen_native->gbm.surface ||
+      !onscreen_native->gbm.current_fb ||
+      !onscreen_native->gbm.posted_fb ||
+      !META_IS_DRM_BUFFER_GBM (onscreen_native->gbm.current_fb) ||
+      !META_IS_DRM_BUFFER_GBM (onscreen_native->gbm.posted_fb) ||
+      onscreen_native->gbm.next_fb != NULL)
+    return;
+
+  onscreen_native->gbm_triple_buffering_checked = TRUE;
+
+  if (!gbm_surface_has_free_buffers (onscreen_native->gbm.surface))
+    {
+      onscreen_native->gbm_supports_triple_buffering = FALSE;
+      g_message ("Disabling dynamic triple buffering: GBM surface has no free third buffer");
+    }
+}
+
+static void
+wait_for_next_fb_slot (CoglOnscreen *onscreen)
+{
+  CoglOnscreenEGL *onscreen_egl = onscreen->winsys;
+  MetaOnscreenNative *onscreen_native = onscreen_egl->platform;
+  GError *error = NULL;
+
+  while (onscreen_native->gbm.next_fb != NULL &&
+         onscreen_native->total_pending_flips > 0)
+    {
+      if (!meta_gpu_kms_wait_for_flip (onscreen_native->render_gpu, &error))
+        {
+          g_warning ("Failed to wait for flip: %s", error->message);
+          g_clear_error (&error);
+          break;
+        }
+    }
+}
+
 static void
 wait_for_pending_flips (CoglOnscreen *onscreen)
 {
@@ -1490,7 +1612,7 @@ wait_for_pending_flips (CoglOnscreen *onscreen)
         }
     }
 
-  while (onscreen_native->total_pending_flips)
+  while (onscreen_native->total_pending_flips > 0)
     {
       if (!meta_gpu_kms_wait_for_flip (onscreen_native->render_gpu, &error))
         {
@@ -1511,7 +1633,7 @@ import_shared_framebuffer (CoglOnscreen                        *onscreen,
   MetaDrmBufferImport *buffer_import;
   g_autoptr (GError) error = NULL;
 
-  buffer_gbm = META_DRM_BUFFER_GBM (onscreen_native->gbm.next_fb);
+  buffer_gbm = META_DRM_BUFFER_GBM (onscreen_native->gbm.posted_fb);
 
   buffer_import = meta_drm_buffer_import_new (secondary_gpu_state->gpu_kms,
                                               buffer_gbm,
@@ -1659,7 +1781,7 @@ copy_shared_framebuffer_gpu (CoglOnscreen                        *onscreen,
                       "this secondary GPU may tear");
     }
 
-  buffer_gbm = META_DRM_BUFFER_GBM (onscreen_native->gbm.next_fb);
+  buffer_gbm = META_DRM_BUFFER_GBM (onscreen_native->gbm.posted_fb);
   bo =  meta_drm_buffer_gbm_get_bo (buffer_gbm);
   if (!meta_renderer_native_gles3_blit_shared_bo (egl,
                                                   renderer_native->gles3,
@@ -2148,6 +2270,119 @@ post_pending_update (MetaKms *kms)
 }
 
 static void
+post_direct_scanout_update (CoglOnscreen *onscreen,
+                            MetaKms      *kms)
+{
+  CoglOnscreenEGL *onscreen_egl = onscreen->winsys;
+  MetaOnscreenNative *onscreen_native = onscreen_egl->platform;
+  g_autoptr (MetaKmsFeedback) kms_feedback = NULL;
+
+  kms_feedback = meta_kms_post_pending_update_sync (kms);
+  if (meta_kms_feedback_get_result (kms_feedback) != META_KMS_FEEDBACK_PASSED)
+    {
+      const GError *error = meta_kms_feedback_get_error (kms_feedback);
+
+      if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED) &&
+          !onscreen_native->warned_scanout_flip_failed)
+        {
+          onscreen_native->warned_scanout_flip_failed = TRUE;
+          g_warning ("Direct scanout page flip failed: %s", error->message);
+        }
+    }
+  else
+    {
+      onscreen_native->warned_scanout_flip_failed = FALSE;
+    }
+}
+
+static void
+meta_onscreen_native_discard_queued_next_fb (CoglOnscreen *onscreen)
+{
+  CoglOnscreenEGL *onscreen_egl = onscreen->winsys;
+  MetaOnscreenNative *onscreen_native = onscreen_egl->platform;
+  MetaRendererNative *renderer_native = onscreen_native->renderer_native;
+  int64_t next_frame_counter;
+
+  if (!onscreen_native->gbm.next_fb)
+    return;
+
+  next_frame_counter = onscreen_native->next_frame_counter;
+  g_clear_object (&onscreen_native->gbm.next_fb);
+  renderer_native->discarded_queued_frames++;
+
+  if (renderer_native->debug_triple_buffering)
+    {
+      g_message ("Dynamic triple buffering discarded queued frame %" G_GINT64_FORMAT
+                 " (total_discarded=%" G_GUINT64_FORMAT ")",
+                 next_frame_counter,
+                 renderer_native->discarded_queued_frames);
+    }
+
+  if (onscreen_native->total_pending_flips > 0)
+    {
+      onscreen_native->discarded_next_frame_counter =
+        MAX (onscreen_native->discarded_next_frame_counter, next_frame_counter);
+    }
+  else
+    {
+      meta_onscreen_native_queue_swap_notify_for_frame (onscreen,
+                                                        next_frame_counter);
+    }
+}
+
+static void
+meta_onscreen_native_maybe_post_next_fb (CoglOnscreen *onscreen)
+{
+  CoglOnscreenEGL *onscreen_egl = onscreen->winsys;
+  MetaOnscreenNative *onscreen_native = onscreen_egl->platform;
+  MetaRendererNative *renderer_native = onscreen_native->renderer_native;
+  MetaRenderer *renderer = META_RENDERER (renderer_native);
+  MetaBackend *backend = meta_renderer_get_backend (renderer);
+  MetaBackendNative *backend_native = META_BACKEND_NATIVE (backend);
+  MetaMonitorManager *monitor_manager =
+    meta_backend_get_monitor_manager (backend);
+  MetaKms *kms = meta_backend_native_get_kms (backend_native);
+  MetaKmsUpdate *kms_update;
+  MetaGpuKms *gpu_kms;
+  MetaDrmBuffer *next_fb;
+  int64_t next_frame_counter;
+
+  if (!onscreen_native->gbm.next_fb)
+    return;
+
+  if (renderer_native->paused ||
+      !onscreen_native->crtc ||
+      !onscreen_native->view ||
+      meta_monitor_manager_get_power_save_mode (monitor_manager) != META_POWER_SAVE_ON)
+    {
+      meta_onscreen_native_discard_queued_next_fb (onscreen);
+      return;
+    }
+
+  gpu_kms = META_GPU_KMS (meta_crtc_get_gpu (onscreen_native->crtc));
+  if (!meta_gpu_kms_is_crtc_active (gpu_kms, onscreen_native->crtc))
+    {
+      meta_onscreen_native_discard_queued_next_fb (onscreen);
+      return;
+    }
+
+  next_fb = g_steal_pointer (&onscreen_native->gbm.next_fb);
+  next_frame_counter = onscreen_native->next_frame_counter;
+
+  g_warn_if_fail (onscreen_native->gbm.posted_fb == NULL);
+  g_clear_object (&onscreen_native->gbm.posted_fb);
+  onscreen_native->gbm.posted_fb = next_fb;
+  onscreen_native->posted_frame_counter = next_frame_counter;
+
+  meta_onscreen_native_check_gbm_triple_buffering (onscreen);
+
+  kms_update = meta_kms_ensure_pending_update (kms);
+  ensure_crtc_modes (onscreen, kms_update);
+  meta_onscreen_native_flip_crtcs (onscreen, kms_update);
+  post_pending_update (kms);
+}
+
+static void
 meta_onscreen_native_swap_buffers_with_damage (CoglOnscreen *onscreen,
                                                const int    *rectangles,
                                                int           n_rectangles)
@@ -2167,23 +2402,29 @@ meta_onscreen_native_swap_buffers_with_damage (CoglOnscreen *onscreen,
   MetaGpuKms *render_gpu = onscreen_native->render_gpu;
   CoglFrameInfo *frame_info;
   gboolean egl_context_changed = FALSE;
+  gboolean can_triple_buffer;
   MetaKmsUpdate *kms_update;
   g_autoptr (GError) error = NULL;
   MetaDrmBufferGbm *buffer_gbm;
-  g_autoptr (MetaKmsFeedback) kms_feedback = NULL;
 
   COGL_TRACE_BEGIN_SCOPED (MetaRendererNativeSwapBuffers,
                            "Onscreen (swap-buffers)");
 
-  kms_update = meta_kms_ensure_pending_update (kms);
+  onscreen_native->direct_scanout_active = FALSE;
+  can_triple_buffer =
+    meta_renderer_native_supports_triple_buffering (renderer_native);
 
-  /*
-   * Wait for the flip callback before continuing, as we might have started the
-   * animation earlier due to the animation being driven by some other monitor.
-   */
   COGL_TRACE_BEGIN (MetaRendererNativeSwapBuffersWait,
                     "Onscreen (waiting for page flips)");
-  wait_for_pending_flips (onscreen);
+  if (can_triple_buffer)
+    {
+      wait_for_next_fb_slot (onscreen);
+      can_triple_buffer =
+        meta_renderer_native_supports_triple_buffering (renderer_native);
+    }
+
+  if (!can_triple_buffer)
+    wait_for_pending_flips (onscreen);
   COGL_TRACE_END (MetaRendererNativeSwapBuffersWait);
 
   frame_info = g_queue_peek_tail (&onscreen->pending_frame_infos);
@@ -2200,11 +2441,8 @@ meta_onscreen_native_swap_buffers_with_damage (CoglOnscreen *onscreen,
   switch (renderer_gpu_data->mode)
     {
     case META_RENDERER_NATIVE_MODE_GBM:
-      g_warn_if_fail (onscreen_native->gbm.next_fb == NULL);
-      g_clear_object (&onscreen_native->gbm.next_fb);
-
       buffer_gbm =
-      meta_drm_buffer_gbm_new_lock_front (render_gpu,
+        meta_drm_buffer_gbm_new_lock_front (render_gpu,
                                             onscreen_native->gbm.surface,
                                             renderer_gpu_data->use_modifiers,
                                             &error);
@@ -2212,10 +2450,33 @@ meta_onscreen_native_swap_buffers_with_damage (CoglOnscreen *onscreen,
         {
           g_warning ("meta_drm_buffer_gbm_new_lock_front failed: %s",
                      error->message);
+          if (onscreen_native->total_pending_flips > 0)
+            {
+              onscreen_native->discarded_next_frame_counter =
+                MAX (onscreen_native->discarded_next_frame_counter,
+                     renderer_native->frame_counter);
+            }
+          else
+            {
+              meta_onscreen_native_queue_swap_notify_for_frame (onscreen,
+                                                                renderer_native->frame_counter);
+            }
           return;
         }
 
-      onscreen_native->gbm.next_fb = META_DRM_BUFFER (buffer_gbm);
+      if (can_triple_buffer && onscreen_native->total_pending_flips > 0)
+        {
+          if (onscreen_native->gbm.next_fb != NULL)
+            meta_onscreen_native_discard_queued_next_fb (onscreen);
+          onscreen_native->gbm.next_fb = META_DRM_BUFFER (buffer_gbm);
+          onscreen_native->next_frame_counter = renderer_native->frame_counter;
+          return;
+        }
+
+      g_warn_if_fail (onscreen_native->gbm.posted_fb == NULL);
+      g_clear_object (&onscreen_native->gbm.posted_fb);
+      onscreen_native->gbm.posted_fb = META_DRM_BUFFER (buffer_gbm);
+      meta_onscreen_native_check_gbm_triple_buffering (onscreen);
 
       break;
 #ifdef HAVE_EGL_DEVICE
@@ -2226,17 +2487,12 @@ meta_onscreen_native_swap_buffers_with_damage (CoglOnscreen *onscreen,
 
   update_secondary_gpu_state_post_swap_buffers (onscreen, &egl_context_changed);
 
+  kms_update = meta_kms_ensure_pending_update (kms);
   ensure_crtc_modes (onscreen, kms_update);
 
-  onscreen_native->pending_queue_swap_notify_frame_count = renderer_native->frame_counter;
+  onscreen_native->posted_frame_counter = renderer_native->frame_counter;
   meta_onscreen_native_flip_crtcs (onscreen, kms_update);
 
-  /*
-   * If we changed EGL context, cogl will have the wrong idea about what is
-   * current, making it fail to set it when it needs to. Avoid that by making
-   * EGL_NO_CONTEXT current now, making cogl eventually set the correct
-   * context.
-   */
   if (egl_context_changed)
     _cogl_winsys_egl_ensure_current (cogl_display);
 
@@ -2386,8 +2642,11 @@ meta_onscreen_native_is_buffer_scanout_compatible (CoglOnscreen *onscreen,
       return FALSE;
     }
 
-  fb = onscreen_native->gbm.current_fb ? onscreen_native->gbm.current_fb
-                                       : onscreen_native->gbm.next_fb;
+  fb = onscreen_native->gbm.current_fb;
+  if (!fb)
+    fb = onscreen_native->gbm.posted_fb;
+  if (!fb)
+    fb = onscreen_native->gbm.next_fb;
   if (!fb || !META_IS_DRM_BUFFER_GBM (fb))
     {
       LOG_SCANOUT_REJECT (onscreen_native, "crtc %ld: no gbm framebuffer to match\n",
@@ -2485,10 +2744,9 @@ meta_onscreen_native_direct_scanout (CoglOnscreen *onscreen,
   MetaKms *kms = meta_backend_native_get_kms (backend_native);
   CoglFrameInfo *frame_info;
   MetaKmsUpdate *kms_update;
-  g_autoptr (MetaKmsFeedback) kms_feedback = NULL;
 
-  kms_update = meta_kms_ensure_pending_update (kms);
-
+  onscreen_native->direct_scanout_active = TRUE;
+  meta_onscreen_native_discard_queued_next_fb (onscreen);
   wait_for_pending_flips (onscreen);
 
   frame_info = g_queue_peek_tail (&onscreen->pending_frame_infos);
@@ -2499,33 +2757,16 @@ meta_onscreen_native_direct_scanout (CoglOnscreen *onscreen,
 
   g_return_if_fail (renderer_gpu_data->mode == META_RENDERER_NATIVE_MODE_GBM);
 
-  g_warn_if_fail (!onscreen_native->gbm.next_fb);
-  g_set_object (&onscreen_native->gbm.next_fb, META_DRM_BUFFER (scanout));
+  g_warn_if_fail (!onscreen_native->gbm.posted_fb);
+  g_set_object (&onscreen_native->gbm.posted_fb, META_DRM_BUFFER (scanout));
 
+  kms_update = meta_kms_ensure_pending_update (kms);
   ensure_crtc_modes (onscreen, kms_update);
 
-  onscreen_native->pending_queue_swap_notify_frame_count =
-    renderer_native->frame_counter;
+  onscreen_native->posted_frame_counter = renderer_native->frame_counter;
   meta_onscreen_native_flip_crtcs (onscreen, kms_update);
 
-  kms_feedback = meta_kms_post_pending_update_sync (kms);
-  if (meta_kms_feedback_get_result (kms_feedback) != META_KMS_FEEDBACK_PASSED)
-    {
-      const GError *error = meta_kms_feedback_get_error (kms_feedback);
-
-      /* Warned once per failing episode: a flip that fails keeps failing every
-       * frame, and the client has no idea it is no longer reaching the plane. */
-      if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED) &&
-          !onscreen_native->warned_scanout_flip_failed)
-        {
-          onscreen_native->warned_scanout_flip_failed = TRUE;
-          g_warning ("Direct scanout page flip failed: %s", error->message);
-        }
-    }
-  else
-    {
-      onscreen_native->warned_scanout_flip_failed = FALSE;
-    }
+  post_direct_scanout_update (onscreen, kms);
 }
 
 static gboolean
@@ -2951,6 +3192,9 @@ meta_renderer_native_init_onscreen (CoglOnscreen *onscreen,
 
   onscreen_native = g_slice_new0 (MetaOnscreenNative);
   onscreen_native->logged_scanout_modifier = DRM_FORMAT_MOD_INVALID;
+  onscreen_native->discarded_next_frame_counter = -1;
+  onscreen_native->pending_swap_notify_frame_count = -1;
+  onscreen_native->gbm_supports_triple_buffering = TRUE;
   onscreen_egl->platform = onscreen_native;
 
   /*
@@ -3093,9 +3337,9 @@ meta_renderer_native_release_onscreen (CoglOnscreen *onscreen)
   switch (renderer_gpu_data->mode)
     {
     case META_RENDERER_NATIVE_MODE_GBM:
-      /* flip state takes a reference on the onscreen so there should
-       * never be outstanding flips when we reach here. */
-      g_return_if_fail (onscreen_native->gbm.next_fb == NULL);
+      g_warn_if_fail (onscreen_native->gbm.posted_fb == NULL);
+      g_clear_object (&onscreen_native->gbm.next_fb);
+      g_clear_object (&onscreen_native->gbm.posted_fb);
 
       free_current_bo (onscreen);
 
@@ -3495,6 +3739,23 @@ meta_renderer_native_create_view (MetaRenderer       *renderer,
 }
 
 static void
+meta_renderer_native_discard_queued_frames (MetaRendererNative *renderer_native)
+{
+  MetaRenderer *renderer = META_RENDERER (renderer_native);
+  GList *l;
+
+  for (l = meta_renderer_get_views (renderer); l; l = l->next)
+    {
+      ClutterStageView *stage_view = l->data;
+      CoglFramebuffer *framebuffer =
+        clutter_stage_view_get_onscreen (stage_view);
+
+      if (cogl_is_onscreen (framebuffer))
+        meta_onscreen_native_discard_queued_next_fb (COGL_ONSCREEN (framebuffer));
+    }
+}
+
+static void
 meta_renderer_native_rebuild_views (MetaRenderer *renderer)
 {
   MetaBackend *backend = meta_renderer_get_backend (renderer);
@@ -3503,6 +3764,7 @@ meta_renderer_native_rebuild_views (MetaRenderer *renderer)
   MetaRendererClass *parent_renderer_class =
     META_RENDERER_CLASS (meta_renderer_native_parent_class);
 
+  meta_renderer_native_discard_queued_frames (META_RENDERER_NATIVE (renderer));
   meta_kms_discard_pending_page_flips (kms);
 
   parent_renderer_class->rebuild_views (renderer);
@@ -3535,6 +3797,81 @@ int64_t
 meta_renderer_native_get_frame_counter (MetaRendererNative *renderer_native)
 {
   return renderer_native->frame_counter;
+}
+
+gboolean
+meta_renderer_native_supports_triple_buffering (MetaRendererNative *renderer_native)
+{
+  MetaRenderer *renderer = META_RENDERER (renderer_native);
+  GList *views;
+  GList *l;
+
+  if (!renderer_native->triple_buffering_enabled ||
+      renderer_native->paused ||
+      renderer_native->power_save_page_flip_source_id != 0 ||
+      !meta_renderer_is_hardware_accelerated (renderer))
+    return FALSE;
+
+  if (meta_renderer_native_get_mode (renderer_native) !=
+      META_RENDERER_NATIVE_MODE_GBM)
+    return FALSE;
+
+  views = meta_renderer_get_views (renderer);
+  if (!views)
+    return FALSE;
+
+  for (l = views; l; l = l->next)
+    {
+      ClutterStageView *stage_view = l->data;
+      CoglFramebuffer *framebuffer;
+
+      if (!stage_view)
+        return FALSE;
+
+      framebuffer = clutter_stage_view_get_onscreen (stage_view);
+      if (!cogl_is_onscreen (framebuffer))
+        return FALSE;
+
+      if (!meta_onscreen_native_can_triple_buffer (COGL_ONSCREEN (framebuffer)))
+        return FALSE;
+    }
+
+  return TRUE;
+}
+
+void
+meta_renderer_native_prepare_view_redraw (MetaRendererNative *renderer_native,
+                                          ClutterStageView   *stage_view)
+{
+  CoglFramebuffer *framebuffer;
+  CoglOnscreen *onscreen;
+  CoglOnscreenEGL *onscreen_egl;
+  MetaOnscreenNative *onscreen_native;
+
+  if (!stage_view)
+    return;
+
+  framebuffer = clutter_stage_view_get_onscreen (stage_view);
+  if (!cogl_is_onscreen (framebuffer))
+    return;
+
+  onscreen = COGL_ONSCREEN (framebuffer);
+  onscreen_egl = onscreen->winsys;
+  if (!onscreen_egl || !onscreen_egl->platform)
+    return;
+
+  onscreen_native = onscreen_egl->platform;
+  if (onscreen_native->gbm.next_fb != NULL)
+    wait_for_next_fb_slot (onscreen);
+}
+
+void
+meta_renderer_native_set_paused (MetaRendererNative *renderer_native,
+                                 gboolean            paused)
+{
+  renderer_native->paused = paused;
+  if (paused)
+    meta_renderer_native_discard_queued_frames (renderer_native);
 }
 
 static gboolean
@@ -4304,9 +4641,21 @@ on_power_save_mode_changed (MetaMonitorManager *monitor_manager,
 
   power_save_mode = meta_monitor_manager_get_power_save_mode (monitor_manager);
   if (power_save_mode == META_POWER_SAVE_ON)
-    meta_renderer_native_queue_modes_reset (renderer_native);
+    {
+      if (renderer_native->power_save_page_flip_source_id)
+        {
+          g_clear_handle_id (&renderer_native->power_save_page_flip_source_id,
+                             g_source_remove);
+          dummy_power_save_page_flip_cb (renderer_native);
+        }
+
+      meta_renderer_native_queue_modes_reset (renderer_native);
+    }
   else
-    meta_kms_discard_pending_page_flips (kms);
+    {
+      meta_renderer_native_discard_queued_frames (renderer_native);
+      meta_kms_discard_pending_page_flips (kms);
+    }
 }
 
 void
@@ -4496,6 +4845,10 @@ meta_renderer_native_constructed (GObject *object)
 static void
 meta_renderer_native_init (MetaRendererNative *renderer_native)
 {
+  renderer_native->triple_buffering_enabled =
+    g_strcmp0 (g_getenv ("MUFFIN_DISABLE_TRIPLE_BUFFERING"), "1") != 0;
+  renderer_native->debug_triple_buffering =
+    g_strcmp0 (g_getenv ("MUFFIN_DEBUG_TRIPLE_BUFFERING"), "1") == 0;
   renderer_native->gpu_datas =
     g_hash_table_new_full (NULL, NULL,
                            NULL,

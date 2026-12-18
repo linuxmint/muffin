@@ -55,6 +55,9 @@ struct _MetaKmsImplSimple
   GList *postponed_mode_set_fallback_datas;
 
   GHashTable *cached_mode_sets;
+
+  gboolean debug_triple_buffering;
+  uint64_t ebusy_page_flips;
 };
 
 G_DEFINE_TYPE (MetaKmsImplSimple, meta_kms_impl_simple,
@@ -684,6 +687,15 @@ process_page_flip (MetaKmsImpl    *impl,
     {
       CachedModeSet *cached_mode_set;
 
+      impl_simple->ebusy_page_flips++;
+      if (impl_simple->debug_triple_buffering)
+        {
+          g_message ("Dynamic triple buffering KMS page flip EBUSY on CRTC %u "
+                     "(total_ebusy=%" G_GUINT64_FORMAT ")",
+                     meta_kms_crtc_get_id (crtc),
+                     impl_simple->ebusy_page_flips);
+        }
+
       cached_mode_set = get_cached_mode_set (impl_simple, crtc);
       if (cached_mode_set)
         {
@@ -1101,6 +1113,8 @@ meta_kms_impl_simple_finalize (GObject *object)
 static void
 meta_kms_impl_simple_init (MetaKmsImplSimple *impl_simple)
 {
+  impl_simple->debug_triple_buffering =
+    g_strcmp0 (g_getenv ("MUFFIN_DEBUG_TRIPLE_BUFFERING"), "1") == 0;
   impl_simple->cached_mode_sets =
     g_hash_table_new_full (NULL,
                            NULL,
