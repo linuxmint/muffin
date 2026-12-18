@@ -45,6 +45,11 @@ struct _ClutterStageCogl
   float refresh_rate;
   int pending_swaps;
 
+  /* Recovery from swap events that never arrive */
+  gint64 last_swap_time;
+  guint swap_timeout_id;
+  unsigned int swap_timeout_count;
+
   gint64 last_presentation_time;
   gint64 update_time;
   int64_t last_update_time;
