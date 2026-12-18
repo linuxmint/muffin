@@ -260,3 +260,30 @@ _clutter_stage_window_get_frame_counter (ClutterStageWindow *window)
   else
     return 0;
 }
+
+gboolean
+_clutter_stage_window_supports_triple_buffering (ClutterStageWindow *window)
+{
+  ClutterStageWindowInterface *iface;
+
+  g_return_val_if_fail (CLUTTER_IS_STAGE_WINDOW (window), FALSE);
+
+  iface = CLUTTER_STAGE_WINDOW_GET_IFACE (window);
+  if (iface->supports_triple_buffering)
+    return iface->supports_triple_buffering (window);
+
+  return FALSE;
+}
+
+void
+_clutter_stage_window_prepare_view_redraw (ClutterStageWindow *window,
+                                           ClutterStageView   *view)
+{
+  ClutterStageWindowInterface *iface;
+
+  g_return_if_fail (CLUTTER_IS_STAGE_WINDOW (window));
+
+  iface = CLUTTER_STAGE_WINDOW_GET_IFACE (window);
+  if (iface->prepare_view_redraw)
+    iface->prepare_view_redraw (window, view);
+}

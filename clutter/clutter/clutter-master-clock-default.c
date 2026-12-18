@@ -32,6 +32,10 @@
 #include "clutter-build-config.h"
 
 #include <cogl/cogl.h>
+#ifdef __linux__
+#include <sys/timerfd.h>
+#include <unistd.h>
+#endif
 
 #include "clutter-master-clock.h"
 #include "clutter-master-clock-default.h"
@@ -86,6 +90,11 @@ struct _ClutterClockSource
   GSource source;
 
   ClutterMasterClockDefault *master_clock;
+#ifdef __linux__
+  int timer_fd;
+  gpointer timer_tag;
+  gint64 armed_time_us;
+#endif
 };
 
 static gboolean clutter_clock_prepare  (GSource     *source,
@@ -94,12 +103,13 @@ static gboolean clutter_clock_check    (GSource     *source);
 static gboolean clutter_clock_dispatch (GSource     *source,
                                         GSourceFunc  callback,
                                         gpointer     user_data);
+static void     clutter_clock_finalize (GSource     *source);
 
 static GSourceFuncs clock_funcs = {
   clutter_clock_prepare,
   clutter_clock_check,
   clutter_clock_dispatch,
-  NULL
+  clutter_clock_finalize
 };
 
 static void
@@ -154,12 +164,15 @@ master_clock_is_running (ClutterMasterClockDefault *master_clock)
   return FALSE;
 }
 
-static gint
-master_clock_get_swap_wait_time (ClutterMasterClockDefault *master_clock)
+static gint64
+master_clock_get_next_update_time (ClutterMasterClockDefault *master_clock)
 {
   ClutterStageManager *stage_manager = clutter_stage_manager_get_default ();
   const GSList *stages, *l;
   gint64 min_update_time = -1;
+
+  if (!master_clock_is_running (master_clock))
+    return -1;
 
   stages = clutter_stage_manager_peek_stages (stage_manager);
 
@@ -171,23 +184,50 @@ master_clock_get_swap_wait_time (ClutterMasterClockDefault *master_clock)
         min_update_time = update_time;
     }
 
-  if (min_update_time == -1)
-    {
-      return -1;
-    }
-  else
-    {
-      gint64 now = g_source_get_time (master_clock->source);
-      if (min_update_time < now)
-        {
-          return 0;
-        }
-      else
-        {
-          gint64 delay_us = min_update_time - now;
-          return (delay_us + 999) / 1000;
-        }
-    }
+  return min_update_time;
+}
+
+#ifdef __linux__
+static void
+clutter_clock_source_disarm_timer (ClutterClockSource *clock_source)
+{
+  struct itimerspec zero_spec = { 0 };
+
+  if (clock_source->timer_fd < 0 || clock_source->armed_time_us == -1)
+    return;
+
+  timerfd_settime (clock_source->timer_fd, TFD_TIMER_ABSTIME, &zero_spec, NULL);
+  clock_source->armed_time_us = -1;
+}
+
+static gboolean
+clutter_clock_source_arm_timer (ClutterClockSource *clock_source,
+                                gint64              target_time_us)
+{
+  struct itimerspec its = { 0 };
+
+  if (clock_source->timer_fd < 0)
+    return FALSE;
+
+  if (clock_source->armed_time_us == target_time_us)
+    return TRUE;
+
+  its.it_value.tv_sec = target_time_us / G_USEC_PER_SEC;
+  its.it_value.tv_nsec = (target_time_us % G_USEC_PER_SEC) * 1000;
+
+  if (timerfd_settime (clock_source->timer_fd, TFD_TIMER_ABSTIME, &its, NULL) != 0)
+    return FALSE;
+
+  clock_source->armed_time_us = target_time_us;
+  return TRUE;
+}
+#endif
+
+static void
+clutter_clock_source_destroy (GSource *source)
+{
+  g_source_destroy (source);
+  g_source_unref (source);
 }
 
 static int64_t
@@ -274,26 +314,6 @@ master_clock_reschedule_stage_updates (ClutterMasterClockDefault *master_clock,
           _clutter_stage_needs_update (l->data))
         clutter_stage_schedule_update (l->data);
     }
-}
-
-/*
- * master_clock_next_frame_delay:
- * @master_clock: a #ClutterMasterClock
- *
- * Computes the number of delay before we need to draw the next frame.
- *
- * Return value: -1 if there is no next frame pending, otherwise the
- *  number of millseconds before the we need to draw the next frame
- */
-static gint
-master_clock_next_frame_delay (ClutterMasterClockDefault *master_clock)
-{
-  if (!master_clock_is_running (master_clock))
-    return -1;
-
-  /* If all of the stages are busy waiting for a swap-buffers to complete
-   * then we wait for one to be ready.. */
-  return master_clock_get_swap_wait_time (master_clock);
 }
 
 static void
@@ -420,8 +440,33 @@ clutter_clock_source_new (ClutterMasterClockDefault *master_clock)
   g_source_set_priority (source, CLUTTER_PRIORITY_REDRAW);
   g_source_set_can_recurse (source, FALSE);
   clock_source->master_clock = master_clock;
+#ifdef __linux__
+  clock_source->timer_fd = timerfd_create (CLOCK_MONOTONIC,
+                                           TFD_NONBLOCK | TFD_CLOEXEC);
+  clock_source->timer_tag = NULL;
+  clock_source->armed_time_us = -1;
+  if (clock_source->timer_fd >= 0)
+    {
+      clock_source->timer_tag =
+        g_source_add_unix_fd (source, clock_source->timer_fd, G_IO_IN);
+    }
+#endif
 
   return source;
+}
+
+static void
+clutter_clock_finalize (GSource *source)
+{
+#ifdef __linux__
+  ClutterClockSource *clock_source = (ClutterClockSource *) source;
+
+  if (clock_source->timer_fd >= 0)
+    {
+      close (clock_source->timer_fd);
+      clock_source->timer_fd = -1;
+    }
+#endif
 }
 
 static gboolean
@@ -430,7 +475,8 @@ clutter_clock_prepare (GSource *source,
 {
   ClutterClockSource *clock_source = (ClutterClockSource *) source;
   ClutterMasterClockDefault *master_clock = clock_source->master_clock;
-  int delay;
+  gint64 min_update_time;
+  gint64 now;
 
   _clutter_threads_acquire_lock ();
 
@@ -442,18 +488,43 @@ clutter_clock_prepare (GSource *source,
 
       stages = clutter_stage_manager_peek_stages (stage_manager);
 
-      /* Queue a full redraw on all of the stages */
       for (l = stages; l != NULL; l = l->next)
         clutter_actor_queue_redraw (l->data);
     }
 
-  delay = master_clock_next_frame_delay (master_clock);
+  min_update_time = master_clock_get_next_update_time (master_clock);
 
   _clutter_threads_release_lock ();
 
-  *timeout = delay;
+  if (min_update_time == -1)
+    {
+#ifdef __linux__
+      clutter_clock_source_disarm_timer (clock_source);
+#endif
+      *timeout = -1;
+      return FALSE;
+    }
 
-  return delay == 0;
+  now = g_source_get_time (source);
+  if (min_update_time <= now)
+    {
+#ifdef __linux__
+      clutter_clock_source_disarm_timer (clock_source);
+#endif
+      *timeout = 0;
+      return TRUE;
+    }
+
+#ifdef __linux__
+  if (clutter_clock_source_arm_timer (clock_source, min_update_time))
+    {
+      *timeout = -1;
+      return FALSE;
+    }
+#endif
+
+  *timeout = (gint) ((min_update_time - now + 999) / 1000);
+  return FALSE;
 }
 
 static gboolean
@@ -461,13 +532,29 @@ clutter_clock_check (GSource *source)
 {
   ClutterClockSource *clock_source = (ClutterClockSource *) source;
   ClutterMasterClockDefault *master_clock = clock_source->master_clock;
-  int delay;
+  gint64 min_update_time;
+
+#ifdef __linux__
+  if (clock_source->timer_fd >= 0 &&
+      clock_source->timer_tag != NULL &&
+      (g_source_query_unix_fd (source, clock_source->timer_tag) & G_IO_IN))
+    {
+      uint64_t expirations;
+      ssize_t bytes_read;
+
+      bytes_read = read (clock_source->timer_fd,
+                         &expirations,
+                         sizeof (expirations));
+      (void) bytes_read;
+      clock_source->armed_time_us = -1;
+    }
+#endif
 
   _clutter_threads_acquire_lock ();
-  delay = master_clock_next_frame_delay (master_clock);
+  min_update_time = master_clock_get_next_update_time (master_clock);
   _clutter_threads_release_lock ();
 
-  return delay == 0;
+  return min_update_time != -1 && min_update_time <= g_source_get_time (source);
 }
 
 static gboolean
@@ -532,6 +619,7 @@ clutter_master_clock_default_finalize (GObject *gobject)
 {
   ClutterMasterClockDefault *master_clock = CLUTTER_MASTER_CLOCK_DEFAULT (gobject);
 
+  g_clear_pointer (&master_clock->source, clutter_clock_source_destroy);
   g_slist_free (master_clock->timelines);
 
   G_OBJECT_CLASS (clutter_master_clock_default_parent_class)->finalize (gobject);
@@ -620,7 +708,7 @@ clutter_master_clock_default_set_paused (ClutterMasterClock *clock,
 
   if (paused && !master_clock->paused)
     {
-      g_clear_pointer (&master_clock->source, g_source_destroy);
+      g_clear_pointer (&master_clock->source, clutter_clock_source_destroy);
     }
   else if (!paused && master_clock->paused)
     {
