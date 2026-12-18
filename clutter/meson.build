@@ -2,7 +2,7 @@ clutter_includesubdir = join_paths(pkgname, 'clutter')
 clutter_includedir = join_paths(includedir, clutter_includesubdir)
 
 clutter_includepath = include_directories('.', 'clutter')
-clutter_includes = [clutter_includepath, cogl_includepath]
+clutter_includes = [clutter_includepath, cogl_includepath, top_includepath]
 
 clutter_c_args = [
   '-DCLUTTER_SYSCONFDIR="@0@"'.format(join_paths(prefix, sysconfdir)),

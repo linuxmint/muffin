@@ -200,3 +200,12 @@ test('stage-view', stage_view_tests,
   is_parallel: false,
   timeout: 60,
 )
+frame_timing_tests = executable('muffin-frame-timing-tests',
+  sources: ['frame-timing-tests.c'],
+  include_directories: top_includepath,
+  dependencies: [dependency('glib-2.0')],
+)
+
+test('frame-timing', frame_timing_tests,
+  suite: ['core', 'muffin/unit'],
+)
