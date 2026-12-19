@@ -248,6 +248,35 @@ meta_kms_update_set_connector_property (MetaKmsUpdate    *update,
                                                  prop);
 }
 
+void
+meta_kms_update_set_connector_blob_property (MetaKmsUpdate    *update,
+                                             MetaKmsConnector *connector,
+                                             uint32_t          prop_id,
+                                             GBytes           *blob_data)
+{
+  MetaKmsConnectorProperty *prop;
+
+  g_assert (!meta_kms_update_is_sealed (update));
+
+  prop = g_new0 (MetaKmsConnectorProperty, 1);
+  *prop = (MetaKmsConnectorProperty) {
+    .connector = connector,
+    .prop_id = prop_id,
+    .blob_data = blob_data ? g_bytes_ref (blob_data) : NULL,
+    .is_blob = TRUE,
+  };
+
+  update->connector_properties = g_list_prepend (update->connector_properties,
+                                                 prop);
+}
+
+static void
+meta_kms_connector_property_free (MetaKmsConnectorProperty *prop)
+{
+  g_clear_pointer (&prop->blob_data, g_bytes_unref);
+  g_free (prop);
+}
+
 static void
 meta_kms_crtc_gamma_free (MetaKmsCrtcGamma *gamma)
 {
@@ -423,7 +452,8 @@ meta_kms_update_free (MetaKmsUpdate *update)
   g_list_free_full (update->mode_sets,
                     (GDestroyNotify) meta_kms_mode_set_free);
   g_list_free_full (update->page_flips, g_free);
-  g_list_free_full (update->connector_properties, g_free);
+  g_list_free_full (update->connector_properties,
+                    (GDestroyNotify) meta_kms_connector_property_free);
   g_list_free_full (update->crtc_gammas, (GDestroyNotify) meta_kms_crtc_gamma_free);
 
   g_free (update);

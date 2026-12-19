@@ -540,3 +540,119 @@ decode_edid (const uchar *edid)
       return NULL;
     }
 }
+
+/* CTA-861-H, 7.5.13: luminance code values of the HDR Static Metadata
+ * data block. */
+static double
+decode_cta_max_luminance (uchar code)
+{
+  return 50.0 * pow (2.0, code / 32.0);
+}
+
+static double
+decode_cta_min_luminance (uchar code,
+                          double max_luminance)
+{
+  double ratio = code / 255.0;
+
+  return max_luminance * ratio * ratio / 100.0;
+}
+
+static void
+decode_cta_extended_block (const uchar   *payload,
+                           int            len,
+                           MonitorHdrInfo *hdr)
+{
+  if (len < 1)
+    return;
+
+  switch (payload[0])
+    {
+    case 0x05: /* Colorimetry */
+      if (len >= 2)
+        {
+          hdr->supports_bt2020_ycc |= (payload[1] & 0x40) != 0;
+          hdr->supports_bt2020_rgb |= (payload[1] & 0x80) != 0;
+        }
+      break;
+    case 0x06: /* HDR Static Metadata */
+      if (len >= 2)
+        {
+          hdr->supports_traditional_sdr |= (payload[1] & 0x01) != 0;
+          hdr->supports_pq |= (payload[1] & 0x04) != 0;
+          hdr->supports_hlg |= (payload[1] & 0x08) != 0;
+        }
+      if (len >= 4 && payload[3])
+        hdr->max_luminance = decode_cta_max_luminance (payload[3]);
+      if (len >= 5 && payload[4])
+        hdr->max_frame_avg_luminance = decode_cta_max_luminance (payload[4]);
+      if (len >= 6 && hdr->max_luminance > 0)
+        hdr->min_luminance = decode_cta_min_luminance (payload[5],
+                                                       hdr->max_luminance);
+      break;
+    default:
+      break;
+    }
+}
+
+static void
+decode_cta_extension (const uchar   *block,
+                      MonitorHdrInfo *hdr)
+{
+  int dtd_offset = block[2];
+  int i;
+
+  /* Data blocks are present only if the DTD offset is past the header,
+   * and they end where the DTDs start (or at the checksum byte). */
+  if (block[1] < 3 || dtd_offset < 4)
+    return;
+  if (dtd_offset > 127)
+    dtd_offset = 127;
+
+  i = 4;
+  while (i < dtd_offset)
+    {
+      int tag = block[i] >> 5;
+      int len = block[i] & 0x1f;
+
+      if (i + 1 + len > dtd_offset)
+        break;
+
+      if (tag == 0x07)
+        decode_cta_extended_block (block + i + 1, len, hdr);
+
+      i += 1 + len;
+    }
+}
+
+int
+decode_edid_hdr (const uchar   *edid,
+                 size_t         size,
+                 MonitorHdrInfo *hdr)
+{
+  size_t n_blocks;
+  size_t i;
+  int found = 0;
+
+  memset (hdr, 0, sizeof (*hdr));
+
+  if (!edid || size < 128)
+    return 0;
+
+  n_blocks = 1 + edid[0x7e];
+  if (n_blocks > size / 128)
+    n_blocks = size / 128;
+
+  for (i = 1; i < n_blocks; i++)
+    {
+      const uchar *block = edid + i * 128;
+
+      if (block[0] != 0x02) /* CTA-861 extension */
+        continue;
+
+      decode_cta_extension (block, hdr);
+      found = 1;
+    }
+
+  return found;
+}

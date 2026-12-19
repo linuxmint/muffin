@@ -798,7 +798,9 @@ clutter_stage_cogl_scanout_view (ClutterStageCogl *stage_cogl,
                                  ClutterStageView *view,
                                  CoglScanout      *scanout)
 {
-  CoglFramebuffer *framebuffer = clutter_stage_view_get_framebuffer (view);
+  /* Not the offscreen: an HDR view composites into one, yet scans out PQ
+   * surfaces straight to its onscreen. */
+  CoglFramebuffer *framebuffer = clutter_stage_view_get_onscreen (view);
   CoglOnscreen *onscreen;
 
   g_return_if_fail (cogl_is_onscreen (framebuffer));

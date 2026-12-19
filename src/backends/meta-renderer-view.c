@@ -41,6 +41,7 @@ enum
   PROP_0,
 
   PROP_TRANSFORM,
+  PROP_HDR_SDR_WHITE,
 
   PROP_LAST
 };
@@ -52,6 +53,10 @@ struct _MetaRendererView
   ClutterStageViewCogl parent;
 
   MetaMonitorTransform transform;
+
+  /* Luminance of SDR white in cd/m² when the view is sent to the output as
+   * PQ / BT.2020, 0 for a plain SDR view. */
+  float hdr_sdr_white;
 };
 
 G_DEFINE_TYPE (MetaRendererView, meta_renderer_view,
@@ -108,14 +113,74 @@ meta_renderer_view_get_offscreen_transformation_matrix (ClutterStageView *view,
     }
 }
 
+float
+meta_renderer_view_get_hdr_sdr_white (MetaRendererView *view)
+{
+  return view->hdr_sdr_white;
+}
+
+/* The stage is composited in SDR (sRGB primaries, gamma 2.2, 8 bits) into
+ * the offscreen; the blit to the 10 bit onscreen re-encodes every pixel for
+ * an HDR10 sink: linear light, BT.2020 primaries, SDR white at the chosen
+ * luminance, then the PQ (SMPTE ST 2084) inverse EOTF. */
+static const char hdr_pq_declarations[] =
+  "const mat3 muffin_bt709_to_bt2020 = mat3 (\n"
+  "  0.6274, 0.0691, 0.0164,\n"
+  "  0.3293, 0.9195, 0.0880,\n"
+  "  0.0433, 0.0114, 0.8956);\n"
+  "\n"
+  "vec3 muffin_pq_inv_eotf (vec3 luminance)\n"
+  "{\n"
+  "  const float m1 = 0.1593017578125;\n"
+  "  const float m2 = 78.84375;\n"
+  "  const float c1 = 0.8359375;\n"
+  "  const float c2 = 18.8515625;\n"
+  "  const float c3 = 18.6875;\n"
+  "  vec3 p = pow (clamp (luminance, 0.0, 1.0), vec3 (m1));\n"
+  "  return pow ((c1 + c2 * p) / (1.0 + c3 * p), vec3 (m2));\n"
+  "}\n";
+
+static void
+add_hdr_pq_snippet (CoglPipeline *pipeline,
+                    float         sdr_white)
+{
+  g_autofree char *code = NULL;
+  char white[G_ASCII_DTOSTR_BUF_SIZE];
+  CoglSnippet *snippet;
+
+  g_ascii_formatd (white, sizeof (white), "%.1f", sdr_white);
+  code = g_strdup_printf (
+    "vec3 color = cogl_color_out.rgb;\n"
+    "if (cogl_color_out.a > 0.0)\n"
+    "  color /= cogl_color_out.a;\n"
+    "color = pow (max (color, vec3 (0.0)), vec3 (2.2));\n"
+    "color = muffin_bt709_to_bt2020 * color;\n"
+    "color *= %s / 10000.0;\n"
+    "cogl_color_out = vec4 (muffin_pq_inv_eotf (color), 1.0);\n",
+    white);
+
+  snippet = cogl_snippet_new (COGL_SNIPPET_HOOK_FRAGMENT,
+                              hdr_pq_declarations,
+                              code);
+  cogl_pipeline_add_snippet (pipeline, snippet);
+  cogl_object_unref (snippet);
+
+  /* The re-encoded pixel replaces the onscreen one. */
+  cogl_pipeline_set_blend (pipeline, "RGBA = ADD (SRC_COLOR, 0)", NULL);
+}
+
 static void
 meta_renderer_view_setup_offscreen_blit_pipeline (ClutterStageView *view,
                                                   CoglPipeline     *pipeline)
 {
+  MetaRendererView *renderer_view = META_RENDERER_VIEW (view);
   CoglMatrix matrix;
 
   meta_renderer_view_get_offscreen_transformation_matrix (view, &matrix);
   cogl_pipeline_set_layer_matrix (pipeline, 0, &matrix);
+
+  if (renderer_view->hdr_sdr_white > 0.0f)
+    add_hdr_pq_snippet (pipeline, renderer_view->hdr_sdr_white);
 }
 
 static void
@@ -161,6 +226,9 @@ meta_renderer_view_get_property (GObject    *object,
     case PROP_TRANSFORM:
       g_value_set_uint (value, view->transform);
       break;
+    case PROP_HDR_SDR_WHITE:
+      g_value_set_float (value, view->hdr_sdr_white);
+      break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
       break;
@@ -179,6 +247,10 @@ meta_renderer_view_set_property (GObject      *object,
     {
     case PROP_TRANSFORM:
       meta_renderer_view_set_transform (view, g_value_get_uint (value));
+      break;
+    case PROP_HDR_SDR_WHITE:
+      view->hdr_sdr_white = g_value_get_float (value);
+      clutter_stage_view_invalidate_offscreen_blit_pipeline (CLUTTER_STAGE_VIEW (view));
       break;
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
@@ -217,6 +289,15 @@ meta_renderer_view_class_init (MetaRendererViewClass *klass)
                        G_PARAM_READWRITE |
                        G_PARAM_CONSTRUCT_ONLY |
                        G_PARAM_STATIC_STRINGS);
+
+  obj_props[PROP_HDR_SDR_WHITE] =
+    g_param_spec_float ("hdr-sdr-white",
+                        "HDR SDR white",
+                        "Luminance of SDR white in cd/m² when the view is "
+                        "sent as PQ / BT.2020, 0 for SDR",
+                        0.0f, 10000.0f, 0.0f,
+                        G_PARAM_READWRITE |
+                        G_PARAM_STATIC_STRINGS);
 
   g_object_class_install_properties (object_class, PROP_LAST, obj_props);
 }
