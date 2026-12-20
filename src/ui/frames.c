@@ -1616,6 +1616,59 @@ meta_ui_frame_get_mask (MetaUIFrame           *frame,
   cairo_surface_set_device_scale (surface, xscale, yscale);
 }
 
+/*
+ * Cut the corners the theme rounds off out of a part of the mask.
+ *
+ * GTK does not tell the radius of each corner, so the frame's shape is painted
+ * instead.
+ *
+ * @frame: This frame
+ * @frame_rect: The frame rect
+ * @area: The part of the mask to cut, in the same coordinates as @cr
+ * @cr: The mask made with meta_ui_frame_get_mask()
+ */
+void
+meta_ui_frame_clip_mask (MetaUIFrame           *frame,
+                         cairo_rectangle_int_t *frame_rect,
+                         cairo_rectangle_int_t *area,
+                         cairo_t               *cr)
+{
+  MetaFrameBorders borders;
+  cairo_surface_t *shape;
+  cairo_t *shape_cr;
+  int scale;
+
+  meta_style_info_set_flags (frame->style_info,
+                             meta_frame_get_flags (frame->meta_window->frame));
+  meta_frame_calc_borders (frame->meta_window->frame, &borders);
+
+  /* See meta_ui_frame_get_mask() */
+  scale = meta_theme_get_window_scaling_factor ();
+  meta_window_protocol_to_stage_size (frame->meta_window, scale, 0, &scale, NULL);
+
+  shape = cairo_image_surface_create (CAIRO_FORMAT_A8, area->width, area->height);
+  cairo_surface_set_device_scale (shape, scale, scale);
+  shape_cr = cairo_create (shape);
+  gtk_render_background (frame->style_info->styles[META_STYLE_ELEMENT_FRAME_SHAPE],
+                         shape_cr,
+                         (double) (borders.invisible.left - area->x) / scale,
+                         (double) (borders.invisible.top - area->y) / scale,
+                         (double) frame_rect->width / scale,
+                         (double) frame_rect->height / scale);
+  cairo_destroy (shape_cr);
+  cairo_surface_set_device_scale (shape, 1, 1);
+
+  cairo_save (cr);
+  cairo_set_operator (cr, CAIRO_OPERATOR_DEST_IN);
+  cairo_set_source_surface (cr, shape, area->x, area->y);
+  gdk_cairo_rectangle (cr, area);
+  cairo_clip (cr);
+  cairo_paint (cr);
+  cairo_restore (cr);
+
+  cairo_surface_destroy (shape);
+}
+
 /* XXX -- this is disgusting. Find a better approach here.
  * Use multiple widgets? */
 static MetaUIFrame *
