@@ -1188,8 +1188,9 @@ _clutter_stage_queue_event (ClutterStage *stage,
 
   if (first_event)
     {
-      gboolean compressible = event->type == CLUTTER_MOTION ||
-                              event->type == CLUTTER_TOUCH_UPDATE;
+      gboolean compressible = priv->throttle_motion_events &&
+                              (event->type == CLUTTER_MOTION ||
+                               event->type == CLUTTER_TOUCH_UPDATE);
 
       if (!compressible)
         {
