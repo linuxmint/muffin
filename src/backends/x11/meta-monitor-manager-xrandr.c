@@ -77,6 +77,7 @@ struct _MetaMonitorManagerXrandr
   int randr_version;
 
   xcb_timestamp_t last_xrandr_set_timestamp;
+  Time last_config_timestamp;
 
   GHashTable *tiled_monitor_atoms;
 
@@ -1451,7 +1452,14 @@ meta_monitor_manager_xrandr_handle_xevent (MetaMonitorManagerXrandr *manager_xra
   gpu_xrandr = META_GPU_XRANDR (gpu);
   resources = meta_gpu_xrandr_get_resources (gpu_xrandr);
 
-  is_hotplug = resources->timestamp < resources->configTimestamp;
+  /* An output change that arrives while we're applying a configuration
+   * leaves our set timestamp newer than the config timestamp, so also
+   * treat any config timestamp we haven't seen before as a hotplug. */
+  is_hotplug = resources->timestamp < resources->configTimestamp ||
+               (manager_xrandr->last_config_timestamp != 0 &&
+                resources->configTimestamp !=
+                manager_xrandr->last_config_timestamp);
+  manager_xrandr->last_config_timestamp = resources->configTimestamp;
   is_our_configuration = (resources->timestamp ==
                           manager_xrandr->last_xrandr_set_timestamp);
   if (is_hotplug)
