@@ -137,6 +137,10 @@ meta_window_wayland_unmanage (MetaWindow *window)
   }
 
   meta_display_unregister_wayland_window (window->display, window);
+
+  /* A transient child holds a reference on us, so we can outlive the
+   * wl_surface. */
+  window->surface = NULL;
 }
 
 static void
