@@ -1328,6 +1328,14 @@ ensure_layer_window (MetaWaylandLayerSurface *layer_surface,
   window = meta_window_wayland_new (meta_get_display (), surface);
   meta_wayland_shell_surface_set_window (META_WAYLAND_SHELL_SURFACE (layer_surface),
                                          window);
+
+  /* The namespace is the only identity a layer surface carries, so it stands
+   * in for the app_id an xdg_toplevel would have set. */
+  if (layer_surface->namespace && *layer_surface->namespace != '\0' &&
+      g_utf8_validate (layer_surface->namespace, -1, NULL))
+    meta_window_set_wm_class (window,
+                              layer_surface->namespace,
+                              layer_surface->namespace);
 }
 
 static void
