@@ -135,6 +135,7 @@ endif
 have_egl = get_option('egl')
 if have_egl
   egl_dep = dependency('egl')
+  libdrm_dep = dependency('libdrm')
 endif
 
 have_glx = get_option('glx')
@@ -184,7 +185,6 @@ endif
 have_native_backend = get_option('native_backend')
 
 if have_native_backend
-  libdrm_dep = dependency('libdrm')
   libgbm_dep = dependency('gbm', version: gbm_req)
   libinput_dep = dependency('libinput', version: libinput_req)
 
