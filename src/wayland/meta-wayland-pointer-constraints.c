@@ -414,14 +414,23 @@ meta_wayland_pointer_constraint_enable (MetaWaylandPointerConstraint *constraint
   g_object_add_weak_pointer (G_OBJECT (constraint->constraint),
                              (gpointer *) &constraint->constraint);
   g_object_unref (constraint->constraint);
+
+  /* Whoever grabs the pointer is most likely a game. Pass the motion on as it
+   * comes in instead of once per frame. */
+  clutter_stage_set_throttle_motion_events (CLUTTER_STAGE (meta_backend_get_stage (backend)),
+                                            FALSE);
 }
 
 static void
 meta_wayland_pointer_constraint_disable (MetaWaylandPointerConstraint *constraint)
 {
+  MetaBackend *backend = meta_get_backend ();
+
   constraint->is_enabled = FALSE;
   meta_wayland_pointer_constraint_notify_deactivated (constraint);
-  meta_backend_set_client_pointer_constraint (meta_get_backend (), NULL);
+  meta_backend_set_client_pointer_constraint (backend, NULL);
+  clutter_stage_set_throttle_motion_events (CLUTTER_STAGE (meta_backend_get_stage (backend)),
+                                            TRUE);
   meta_wayland_pointer_end_grab (constraint->grab.pointer);
 }
 
