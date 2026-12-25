@@ -50,6 +50,9 @@
 
 #define MAX_STACK_RECTS 256
 
+/* How long to wait for a swap event before assuming it was lost */
+#define SWAP_EVENT_TIMEOUT_MS 1000
+
 typedef struct _ClutterStageViewCoglPrivate
 {
   /* Damage history, in stage view render target framebuffer coordinate space.
@@ -238,6 +241,89 @@ clutter_stage_cogl_schedule_update (ClutterStageWindow *stage_window,
     }
 
   stage_cogl->next_presentation_time = next_presentation_time;
+}
+
+static gboolean
+swap_event_timeout_cb (gpointer user_data);
+
+static void
+arm_swap_event_timeout (ClutterStageCogl *stage_cogl,
+                        guint             timeout_ms)
+{
+  /* Use a low priority, so that after the main thread has been busy for a
+   * long time, a swap event that is already waiting in the queue is handled
+   * before we conclude that it was lost. */
+  stage_cogl->swap_timeout_id =
+    clutter_threads_add_timeout_full (G_PRIORITY_LOW,
+                                      timeout_ms,
+                                      swap_event_timeout_cb,
+                                      stage_cogl,
+                                      NULL);
+}
+
+/* No new frame is drawn while a swap is pending, so if the X server or the
+ * driver never reports a swap as complete, the stage would stay frozen for
+ * good. Give up waiting after a while and carry on drawing.
+ *
+ * The timer is not restarted for every frame: when it fires it checks how old
+ * the latest swap is, and waits for the remaining time if it's too recent. */
+static gboolean
+swap_event_timeout_cb (gpointer user_data)
+{
+  ClutterStageCogl *stage_cogl = user_data;
+  gint64 elapsed_ms;
+
+  stage_cogl->swap_timeout_id = 0;
+
+  if (stage_cogl->pending_swaps == 0)
+    return G_SOURCE_REMOVE;
+
+  elapsed_ms = (g_get_monotonic_time () - stage_cogl->last_swap_time) / 1000;
+  if (elapsed_ms < SWAP_EVENT_TIMEOUT_MS)
+    {
+      arm_swap_event_timeout (stage_cogl, SWAP_EVENT_TIMEOUT_MS - elapsed_ms);
+      return G_SOURCE_REMOVE;
+    }
+
+  stage_cogl->swap_timeout_count++;
+
+  g_warning ("Frame stall recovered: no swap event after %" G_GINT64_FORMAT
+             " ms (pending swaps: %d, frame: %u, recoveries so far: %u)",
+             elapsed_ms,
+             stage_cogl->pending_swaps,
+             stage_cogl->frame_count,
+             stage_cogl->swap_timeout_count);
+
+  stage_cogl->pending_swaps = 0;
+
+  /* An update that was scheduled during the stall is based on an outdated
+   * presentation time, so schedule it again. The master clock picks it up
+   * in the next main loop iteration. */
+  if (stage_cogl->update_time != -1)
+    {
+      stage_cogl->update_time = -1;
+      clutter_stage_cogl_schedule_update (CLUTTER_STAGE_WINDOW (stage_cogl),
+                                          stage_cogl->last_sync_delay);
+    }
+
+  return G_SOURCE_REMOVE;
+}
+
+static void
+track_pending_swap (ClutterStageCogl *stage_cogl)
+{
+  stage_cogl->pending_swaps++;
+
+#ifdef CLUTTER_WINDOWING_X11
+  /* Only X11 relies on an event from another process here. */
+  if (clutter_check_windowing_backend (CLUTTER_WINDOWING_X11))
+    {
+      stage_cogl->last_swap_time = g_get_monotonic_time ();
+
+      if (stage_cogl->swap_timeout_id == 0)
+        arm_swap_event_timeout (stage_cogl, SWAP_EVENT_TIMEOUT_MS);
+    }
+#endif
 }
 
 static gint64
@@ -864,7 +950,7 @@ clutter_stage_cogl_redraw (ClutterStageWindow *stage_window)
        * will return immediately and we need to track that there is a
        * swap in progress... */
       if (clutter_feature_available (CLUTTER_FEATURE_SWAP_EVENTS))
-        stage_cogl->pending_swaps++;
+        track_pending_swap (stage_cogl);
     }
 
   stage_cogl->frame_count++;
@@ -913,11 +999,22 @@ clutter_stage_cogl_set_property (GObject      *gobject,
 }
 
 static void
+clutter_stage_cogl_dispose (GObject *gobject)
+{
+  ClutterStageCogl *self = CLUTTER_STAGE_COGL (gobject);
+
+  g_clear_handle_id (&self->swap_timeout_id, g_source_remove);
+
+  G_OBJECT_CLASS (_clutter_stage_cogl_parent_class)->dispose (gobject);
+}
+
+static void
 _clutter_stage_cogl_class_init (ClutterStageCoglClass *klass)
 {
   GObjectClass *gobject_class = G_OBJECT_CLASS (klass);
 
   gobject_class->set_property = clutter_stage_cogl_set_property;
+  gobject_class->dispose = clutter_stage_cogl_dispose;
 
   g_object_class_override_property (gobject_class, PROP_WRAPPER, "wrapper");
   g_object_class_override_property (gobject_class, PROP_BACKEND, "backend");
