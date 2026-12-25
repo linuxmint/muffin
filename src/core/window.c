@@ -3032,6 +3032,7 @@ meta_window_maximize (MetaWindow        *window,
   gboolean maximize_horizontally, maximize_vertically;
 
   g_return_if_fail (!window->override_redirect);
+  g_return_if_fail (!window->unmanaging);
 
   /* At least one of the two directions ought to be set */
   maximize_horizontally = directions & META_MAXIMIZE_HORIZONTAL;
@@ -3710,13 +3711,13 @@ unmaximize_window_before_freeing (MetaWindow        *window)
        * that will need the current _NET_WM_STATE atoms.
        * Moreover, it will need to know the unmaximized geometry,
        * therefore move_resize the window to saved_rect here
-       * before closing it. */
-      meta_window_move_resize_frame (window,
-                                     FALSE,
-                                     window->saved_rect.x,
-                                     window->saved_rect.y,
-                                     window->saved_rect.width,
-                                     window->saved_rect.height);
+       * before closing it. meta_window_move_resize_frame() refuses
+       * a window that is being unmanaged. */
+      meta_window_move_resize_internal (window,
+                                        (META_MOVE_RESIZE_MOVE_ACTION |
+                                         META_MOVE_RESIZE_RESIZE_ACTION),
+                                        META_GRAVITY_NORTH_WEST,
+                                        window->saved_rect);
     }
 #endif
 }
@@ -4712,6 +4713,8 @@ meta_window_move_frame (MetaWindow *window,
       g_return_if_fail (!window->override_redirect);
     }
 
+  g_return_if_fail (!window->unmanaging);
+
   flags = (user_op ? META_MOVE_RESIZE_USER_ACTION : 0) | META_MOVE_RESIZE_MOVE_ACTION;
   meta_window_move_resize_internal (window, flags, META_GRAVITY_NORTH_WEST, rect);
 }
@@ -4774,6 +4777,7 @@ meta_window_move_resize_frame (MetaWindow  *window,
   MetaRectangle rect = { root_x_nw, root_y_nw, w, h };
 
   g_return_if_fail (!window->override_redirect);
+  g_return_if_fail (!window->unmanaging);
 
   flags = (user_op ? META_MOVE_RESIZE_USER_ACTION : 0) | META_MOVE_RESIZE_MOVE_ACTION | META_MOVE_RESIZE_RESIZE_ACTION;
 
@@ -4793,6 +4797,8 @@ meta_window_move_to_monitor (MetaWindow  *window,
                              int          monitor)
 {
   MetaRectangle old_area, new_area;
+
+  g_return_if_fail (!window->unmanaging);
 
   if (window->tile_mode != META_TILE_NONE)
     window->tile_monitor_number = monitor;
