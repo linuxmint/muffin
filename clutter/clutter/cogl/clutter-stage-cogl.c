@@ -177,9 +177,15 @@ clutter_stage_cogl_schedule_update (ClutterStageWindow *stage_window,
 
   now = g_get_monotonic_time ();
 
-  if (sync_delay < 0)
+  /* If the backend already throttles redraws to vblank but cannot report
+   * when a frame was presented, avoid scheduling against a guessed phase.
+   */
+  if (sync_delay < 0 ||
+      (stage_cogl->last_presentation_time == 0 &&
+       cogl_clutter_winsys_has_feature (COGL_WINSYS_FEATURE_SWAP_REGION_THROTTLE)))
     {
       stage_cogl->update_time = now;
+      stage_cogl->next_presentation_time = -1;
       return;
     }
 
