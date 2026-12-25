@@ -116,4 +116,10 @@ cairo_region_t * meta_region_crop_and_scale (cairo_region_t  *region,
                                              int              dst_width,
                                              int              dst_height);
 
+cairo_region_t * meta_region_scale_translate_grow (const cairo_region_t *region,
+                                                   float                 x_scale,
+                                                   float                 y_scale,
+                                                   float                 x_offset,
+                                                   float                 y_offset);
+
 #endif /* __META_REGION_UTILS_H__ */
