@@ -3738,6 +3738,12 @@ meta_window_unmaximize (MetaWindow        *window,
 
   g_return_if_fail (!window->override_redirect);
 
+  /* The last monitor can disappear while a window is still managed (e.g.
+   * when all outputs are disconnected). There is no work area to unmaximize
+   * into in that state, and window->monitor is dereferenced below. */
+  if (window->monitor == NULL)
+    return;
+
   /* At least one of the two directions ought to be set */
   unmaximize_horizontally = directions & META_MAXIMIZE_HORIZONTAL;
   unmaximize_vertically   = directions & META_MAXIMIZE_VERTICAL;
