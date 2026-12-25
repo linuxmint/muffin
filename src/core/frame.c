@@ -468,6 +468,15 @@ meta_frame_get_mask (MetaFrame             *frame,
 }
 
 void
+meta_frame_clip_mask (MetaFrame             *frame,
+                      cairo_rectangle_int_t *frame_rect,
+                      cairo_rectangle_int_t *area,
+                      cairo_t               *cr)
+{
+  meta_ui_frame_clip_mask (frame->ui_frame, frame_rect, area, cr);
+}
+
+void
 meta_frame_queue_draw (MetaFrame *frame)
 {
   meta_ui_frame_queue_draw (frame->ui_frame);

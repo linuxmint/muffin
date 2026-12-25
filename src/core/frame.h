@@ -76,6 +76,11 @@ void meta_frame_get_mask (MetaFrame             *frame,
                           cairo_rectangle_int_t *frame_rect,
                           cairo_t               *cr);
 
+void meta_frame_clip_mask (MetaFrame             *frame,
+                           cairo_rectangle_int_t *frame_rect,
+                           cairo_rectangle_int_t *area,
+                           cairo_t               *cr);
+
 void meta_frame_set_screen_cursor (MetaFrame	*frame,
 				   MetaCursor	cursor);
 

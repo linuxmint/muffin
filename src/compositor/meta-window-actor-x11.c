@@ -89,6 +89,9 @@ struct _MetaWindowActorX11
   /* The frame region */
   cairo_region_t *frame_bounds;
 
+  /* The parts of the client area cut off by the frame's bottom corners */
+  cairo_region_t *cut_corners;
+
   /* Extracted size-invariant shape used for shadows */
   MetaWindowShape *shadow_shape;
   char *shadow_class;
@@ -682,6 +685,23 @@ clip_shadow_under_window (MetaWindowActorX11 *actor_x11)
   return meta_window_actor_is_opaque (META_WINDOW_ACTOR (actor_x11));
 }
 
+static void
+subtract_frame_bounds (MetaWindowActorX11 *actor_x11,
+                       cairo_region_t     *clip)
+{
+  cairo_region_t *covered;
+
+  if (!actor_x11->frame_bounds)
+    return;
+
+  covered = cairo_region_copy (actor_x11->frame_bounds);
+  if (actor_x11->cut_corners)
+    cairo_region_subtract (covered, actor_x11->cut_corners);
+
+  cairo_region_subtract (clip, covered);
+  cairo_region_destroy (covered);
+}
+
 /**
  * set_clip_region_beneath:
  * @actor_x11: a #MetaWindowActorX11
@@ -712,10 +732,7 @@ set_clip_region_beneath (MetaWindowActorX11 *actor_x11,
           actor_x11->shadow_clip = cairo_region_copy (beneath_region);
 
           if (clip_shadow_under_window (actor_x11))
-            {
-              if (actor_x11->frame_bounds)
-                cairo_region_subtract (actor_x11->shadow_clip, actor_x11->frame_bounds);
-            }
+            subtract_frame_bounds (actor_x11, actor_x11->shadow_clip);
         }
       else
         {
@@ -903,6 +920,7 @@ build_and_scan_frame_mask (MetaWindowActorX11    *actor_x11,
   g_return_if_fail (stex);
 
   meta_shaped_texture_set_mask_texture (stex, NULL);
+  g_clear_pointer (&actor_x11->cut_corners, cairo_region_destroy);
 
   tex_width = meta_shaped_texture_get_width (stex);
   tex_height = meta_shaped_texture_get_height (stex);
@@ -928,6 +946,7 @@ build_and_scan_frame_mask (MetaWindowActorX11    *actor_x11,
       cairo_rectangle_int_t rect = { 0, 0, tex_width, tex_height };
       cairo_rectangle_int_t client_area;
       cairo_rectangle_int_t frame_rect;
+      cairo_rectangle_int_t bottom;
 
       /* If we update the shape regardless of the frozen state of the actor,
        * as with Xwayland to avoid the black shadow effect, we ought to base
@@ -960,6 +979,33 @@ build_and_scan_frame_mask (MetaWindowActorX11    *actor_x11,
       cairo_region_union (shape_region, scanned_region);
       cairo_region_destroy (scanned_region);
       cairo_region_destroy (frame_paint_region);
+
+      /* The client covers the bottom corners of the frame, so round it too if
+       * the theme does. A corner is never taller than the titlebar, there is no
+       * need to go over the whole window.
+       */
+      bottom = client_area;
+      bottom.height = MIN (client_area.height, client_area.y);
+      bottom.y += client_area.height - bottom.height;
+
+      if (gdk_rectangle_intersect (&bottom, &rect, &bottom))
+        {
+          cairo_region_t *bottom_region;
+
+          cairo_reset_clip (cr);
+          meta_frame_clip_mask (window->frame, &frame_rect, &bottom, cr);
+
+          cairo_surface_flush (image);
+          bottom_region = cairo_region_copy (shape_region);
+          cairo_region_intersect_rectangle (bottom_region, &bottom);
+          scanned_region = scan_visible_region (mask_data, stride, bottom_region);
+          cairo_region_subtract_rectangle (shape_region, &bottom);
+          cairo_region_union (shape_region, scanned_region);
+
+          cairo_region_subtract (bottom_region, scanned_region);
+          actor_x11->cut_corners = bottom_region;
+          cairo_region_destroy (scanned_region);
+        }
     }
 
   cairo_destroy (cr);
@@ -1276,8 +1322,7 @@ meta_window_actor_x11_paint (ClutterActor        *actor,
           get_shadow_bounds (actor_x11, appears_focused, &bounds);
           clip = cairo_region_create_rectangle (&bounds);
 
-          if (actor_x11->frame_bounds)
-            cairo_region_subtract (clip, actor_x11->frame_bounds);
+          subtract_frame_bounds (actor_x11, clip);
         }
 
       framebuffer = clutter_paint_context_get_framebuffer (paint_context);
@@ -1565,6 +1610,7 @@ meta_window_actor_x11_dispose (GObject *object)
   g_clear_pointer (&actor_x11->shape_region, cairo_region_destroy);
   g_clear_pointer (&actor_x11->shadow_clip, cairo_region_destroy);
   g_clear_pointer (&actor_x11->frame_bounds, cairo_region_destroy);
+  g_clear_pointer (&actor_x11->cut_corners, cairo_region_destroy);
 
   g_clear_pointer (&actor_x11->shadow_class, g_free);
   g_clear_pointer (&actor_x11->focused_shadow, meta_shadow_unref);

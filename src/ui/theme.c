@@ -1069,6 +1069,27 @@ get_css_provider_for_theme_name (const gchar *theme_name,
   return gtk_css_provider_get_named (theme_name, variant);
 }
 
+/* Makes a "decoration" node paint nothing but its own rounded shape. */
+static GtkCssProvider *
+get_frame_shape_provider (void)
+{
+  static GtkCssProvider *provider = NULL;
+
+  if (G_UNLIKELY (provider == NULL))
+    {
+      provider = gtk_css_provider_new ();
+      gtk_css_provider_load_from_data (provider,
+                                       "decoration {"
+                                       "  background: white;"
+                                       "  background-clip: border-box;"
+                                       "  box-shadow: none;"
+                                       "}",
+                                       -1, NULL);
+    }
+
+  return provider;
+}
+
 MetaStyleInfo *
 meta_theme_create_style_info (GdkScreen   *screen,
                               const gchar *variant)
@@ -1101,6 +1122,15 @@ meta_theme_create_style_info (GdkScreen   *screen,
                           provider,
                           "decoration",
                           NULL);
+  style_info->styles[META_STYLE_ELEMENT_FRAME_SHAPE] =
+    create_style_context (META_TYPE_FRAMES,
+                          style_info->styles[META_STYLE_ELEMENT_WINDOW],
+                          provider,
+                          "decoration",
+                          NULL);
+  gtk_style_context_add_provider (style_info->styles[META_STYLE_ELEMENT_FRAME_SHAPE],
+                                  GTK_STYLE_PROVIDER (get_frame_shape_provider ()),
+                                  G_MAXUINT);
   style_info->styles[META_STYLE_ELEMENT_TITLEBAR] =
     create_style_context (GTK_TYPE_HEADER_BAR,
                           style_info->styles[META_STYLE_ELEMENT_FRAME],
