@@ -26,11 +26,18 @@
 #define META_STAGE_NATIVE_H
 
 #include "clutter/clutter-muffin.h"
+#include "core/util-private.h"
 
 #define META_TYPE_STAGE_NATIVE (meta_stage_native_get_type ())
+META_EXPORT_TEST
 G_DECLARE_FINAL_TYPE (MetaStageNative, meta_stage_native,
                       META, STAGE_NATIVE, ClutterStageCogl)
 
 void meta_stage_native_rebuild_views (MetaStageNative *stage_native);
+
+META_EXPORT_TEST
+void meta_stage_native_handle_frame_event (MetaStageNative  *stage_native,
+                                           CoglFrameEvent    frame_event,
+                                           ClutterFrameInfo *frame_info);
 
 #endif /* META_STAGE_NATIVE_H */
