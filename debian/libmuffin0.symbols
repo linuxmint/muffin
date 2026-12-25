@@ -1175,6 +1175,7 @@ libmuffin-clutter-0.so.0 libmuffin0 #MINVER#
  clutter_stage_view_get_scale@Base 5.3.0
  clutter_stage_view_get_type@Base 5.3.0
  clutter_stage_view_invalidate_offscreen_blit_pipeline@Base 5.3.0
+ clutter_stage_view_set_passthrough_texture@Base 6.8.7
  clutter_stage_window_get_type@Base 5.3.0
  clutter_state_get_duration@Base 5.3.0
  clutter_state_get_state@Base 5.3.0

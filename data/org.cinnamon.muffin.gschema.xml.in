@@ -230,6 +230,27 @@
       </description>
     </key>
 
+    <key name="hdr-monitors" type="as">
+      <default>[]</default>
+      <summary>Monitors driven in HDR</summary>
+      <description>
+        Monitors to drive in HDR10 (PQ with BT.2020 primaries), each given as
+        "vendor:product:serial" as in the DisplayConfig D-Bus interface. Only
+        monitors whose "is-hdr-capable" property is true can be. SDR content
+        is shown on them at the brightness set in hdr-sdr-white. Wayland
+        session only.
+      </description>
+    </key>
+
+    <key name="hdr-sdr-white" type="d">
+      <range min="80" max="600"/>
+      <default>203</default>
+      <summary>Brightness of SDR content in HDR</summary>
+      <description>
+        Luminance of SDR white, in cd/m², on monitors driven in HDR.
+      </description>
+    </key>
+
     <child name="keybindings" schema="org.cinnamon.muffin.keybindings"/>
 
   </schema>

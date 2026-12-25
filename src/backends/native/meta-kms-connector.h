@@ -57,6 +57,19 @@ typedef struct _MetaKmsConnectorState
   gboolean hotplug_mode_update;
 
   MetaMonitorTransform panel_orientation_transform;
+
+  /* Output color state. Only changed by our own updates, so it is left
+   * out of the hotplug comparison. */
+  struct
+  {
+    gboolean supported;
+    uint64_t value;
+    uint64_t min_value;
+    uint64_t max_value;
+  } max_bpc;
+
+  gboolean colorspace_is_bt2020;
+  gboolean hdr_metadata_active;
 } MetaKmsConnectorState;
 
 MetaKmsDevice * meta_kms_connector_get_device (MetaKmsConnector *connector);
@@ -72,6 +85,26 @@ void meta_kms_connector_set_underscanning (MetaKmsConnector *connector,
 
 void meta_kms_connector_unset_underscanning (MetaKmsConnector *connector,
                                              MetaKmsUpdate    *update);
+
+gboolean meta_kms_connector_supports_max_bpc (MetaKmsConnector *connector);
+
+gboolean meta_kms_connector_supports_bt2020_colorspace (MetaKmsConnector *connector);
+
+gboolean meta_kms_connector_supports_hdr_metadata (MetaKmsConnector *connector);
+
+void meta_kms_connector_set_max_bpc (MetaKmsConnector *connector,
+                                     MetaKmsUpdate    *update,
+                                     uint64_t          max_bpc);
+
+void meta_kms_connector_set_bt2020_colorspace (MetaKmsConnector *connector,
+                                               MetaKmsUpdate    *update,
+                                               gboolean          enable);
+
+/* metadata: an infoframe of type HDMI_STATIC_METADATA_TYPE1, or NULL to
+ * stop sending HDR metadata. */
+void meta_kms_connector_set_hdr_metadata (MetaKmsConnector                 *connector,
+                                          MetaKmsUpdate                    *update,
+                                          const struct hdr_output_metadata *metadata);
 
 MetaConnectorType meta_kms_connector_get_connector_type (MetaKmsConnector *connector);
 

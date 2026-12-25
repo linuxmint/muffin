@@ -105,6 +105,24 @@ struct _MetaOutput
   gboolean is_underscanning;
   gboolean supports_underscanning;
 
+  /* HDR capabilities announced by the sink in its EDID. Luminances are in
+   * cd/m², 0 when the EDID does not give them. */
+  struct
+  {
+    gboolean supports_pq;
+    gboolean supports_hlg;
+    gboolean supports_bt2020;
+    float max_luminance;
+    float max_frame_avg_luminance;
+    float min_luminance;
+  } hdr_caps;
+
+  /* What the connector lets us drive, from its KMS properties. */
+  gboolean supports_hdr_metadata;
+  gboolean supports_bt2020_colorspace;
+  unsigned int max_bpc_min;
+  unsigned int max_bpc_max;   /* 0 if the connector has no "max bpc" */
+
   gpointer driver_private;
   GDestroyNotify driver_notify;
 

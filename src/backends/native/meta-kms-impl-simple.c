@@ -84,14 +84,43 @@ process_connector_property (MetaKmsImpl    *impl,
   MetaKmsImplDevice *impl_device = meta_kms_device_get_impl_device (device);
   int fd;
   int ret;
+  uint64_t value = connector_property->value;
+  uint32_t blob_id = 0;
 
   fd = meta_kms_impl_device_get_fd (impl_device);
+
+  if (connector_property->is_blob && connector_property->blob_data)
+    {
+      gsize size;
+      gconstpointer data = g_bytes_get_data (connector_property->blob_data,
+                                             &size);
+
+      ret = drmModeCreatePropertyBlob (fd, data, size, &blob_id);
+      if (ret != 0)
+        {
+          g_set_error (error, G_IO_ERROR, g_io_error_from_errno (-ret),
+                       "Failed to create property blob for connector %u: %s",
+                       meta_kms_connector_get_id (connector),
+                       g_strerror (-ret));
+          return FALSE;
+        }
+      value = blob_id;
+    }
+  else if (connector_property->is_blob)
+    {
+      value = 0;
+    }
 
   ret = drmModeObjectSetProperty (fd,
                                   meta_kms_connector_get_id (connector),
                                   DRM_MODE_OBJECT_CONNECTOR,
                                   connector_property->prop_id,
-                                  connector_property->value);
+                                  value);
+
+  /* The connector state holds its own reference to the blob. */
+  if (blob_id)
+    drmModeDestroyPropertyBlob (fd, blob_id);
+
   if (ret != 0)
     {
       g_set_error (error, G_IO_ERROR, g_io_error_from_errno (-ret),
