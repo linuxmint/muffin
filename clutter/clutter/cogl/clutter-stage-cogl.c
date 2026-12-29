@@ -145,6 +145,8 @@ _clutter_stage_cogl_reset_triple_buffering (ClutterStageCogl *stage_cogl)
 void
 _clutter_stage_cogl_note_swap_submitted (ClutterStageCogl *stage_cogl)
 {
+  g_warn_if_fail (stage_cogl->pending_swaps < 2);
+
   stage_cogl->pending_swaps++;
   if (stage_cogl->pending_swaps >= 2)
     {
@@ -159,16 +161,33 @@ _clutter_stage_cogl_note_swap_submitted (ClutterStageCogl *stage_cogl)
     }
 }
 
+static gboolean
+is_valid_refresh_rate (float refresh_rate)
+{
+  double interval_us;
+
+  if (!isfinite (refresh_rate) || refresh_rate < 1.0f || refresh_rate >= (float) G_USEC_PER_SEC)
+    return FALSE;
+
+  interval_us = 0.5 + (double) G_USEC_PER_SEC / refresh_rate;
+  return isfinite (interval_us) && interval_us >= 1.0 && interval_us < (double) G_MAXINT64;
+}
+
 static gint64
 clutter_stage_cogl_get_refresh_interval (ClutterStageCogl *stage_cogl)
 {
   float refresh_rate;
+  double interval_us;
 
   refresh_rate = stage_cogl->refresh_rate;
-  if (refresh_rate <= 0.0)
+  if (!is_valid_refresh_rate (refresh_rate))
     refresh_rate = clutter_get_default_frame_rate ();
 
-  return (gint64) (0.5 + G_USEC_PER_SEC / refresh_rate);
+  interval_us = 0.5 + (double) G_USEC_PER_SEC / refresh_rate;
+  if (!isfinite (interval_us) || interval_us < 1.0 || interval_us >= (double) G_MAXINT64)
+    return 0;
+
+  return (gint64) interval_us;
 }
 
 static void
@@ -275,39 +294,47 @@ _clutter_stage_cogl_presented (ClutterStageCogl *stage_cogl,
 
   if (frame_event == COGL_FRAME_EVENT_SYNC)
     {
+      /* Early versions of the swap_event implementation in Mesa
+       * deliver BufferSwapComplete event when not selected for,
+       * so if we get a swap event we aren't expecting, just ignore it.
+       *
+       * https://bugs.freedesktop.org/show_bug.cgi?id=27962
+       */
       if (stage_cogl->pending_swaps > 0)
-        stage_cogl->pending_swaps--;
-
-      if (stage_cogl->pending_swaps == 0)
         {
-          if (stage_cogl->triple_buffering_probe_double)
+          stage_cogl->pending_swaps--;
+
+          if (stage_cogl->pending_swaps == 0)
             {
-              stage_cogl->triple_buffering_probe_double = FALSE;
-              stage_cogl->probe_verify_frames_remaining =
-                TRIPLE_BUFFERING_PROBE_VERIFY_FRAMES;
-              stage_cogl->on_time_elapsed_us = 0;
-              clutter_stage_cogl_set_triple_buffering_active (stage_cogl,
-                                                              FALSE,
-                                                              "stability_window_reached");
-            }
-          else
-            {
-              stage_cogl->on_time_elapsed_us = 0;
-              if (stage_cogl->probe_verify_frames_remaining > 0)
+              if (stage_cogl->triple_buffering_probe_double)
                 {
-                  stage_cogl->probe_verify_frames_remaining--;
-                  if (stage_cogl->probe_verify_frames_remaining == 0)
-                    stage_cogl->triple_buffering_cooldown_us =
-                      TRIPLE_BUFFERING_COOLDOWN_BASE_US;
+                  stage_cogl->triple_buffering_probe_double = FALSE;
+                  stage_cogl->probe_verify_frames_remaining =
+                    TRIPLE_BUFFERING_PROBE_VERIFY_FRAMES;
+                  stage_cogl->on_time_elapsed_us = 0;
+                  clutter_stage_cogl_set_triple_buffering_active (stage_cogl,
+                                                                  FALSE,
+                                                                  "stability_window_reached");
                 }
-              else if (stage_cogl->triple_buffering_active)
+              else
                 {
-                  stage_cogl->triple_buffering_cooldown_us =
-                    TRIPLE_BUFFERING_COOLDOWN_BASE_US;
+                  stage_cogl->on_time_elapsed_us = 0;
+                  if (stage_cogl->probe_verify_frames_remaining > 0)
+                    {
+                      stage_cogl->probe_verify_frames_remaining--;
+                      if (stage_cogl->probe_verify_frames_remaining == 0)
+                        stage_cogl->triple_buffering_cooldown_us =
+                          TRIPLE_BUFFERING_COOLDOWN_BASE_US;
+                    }
+                  else if (stage_cogl->triple_buffering_active)
+                    {
+                      stage_cogl->triple_buffering_cooldown_us =
+                        TRIPLE_BUFFERING_COOLDOWN_BASE_US;
+                    }
+                  clutter_stage_cogl_set_triple_buffering_active (stage_cogl,
+                                                                  FALSE,
+                                                                  "idle_queue_drained");
                 }
-              clutter_stage_cogl_set_triple_buffering_active (stage_cogl,
-                                                              FALSE,
-                                                              "idle_queue_drained");
             }
         }
     }
@@ -334,7 +361,7 @@ _clutter_stage_cogl_presented (ClutterStageCogl *stage_cogl,
             }
         }
 
-      if (frame_info->refresh_rate > 0.0f)
+      if (is_valid_refresh_rate (frame_info->refresh_rate))
         stage_cogl->refresh_rate = frame_info->refresh_rate;
       clutter_stage_cogl_update_debug_fps (stage_cogl,
                                            prev_presentation_time);
@@ -408,7 +435,7 @@ clutter_stage_cogl_schedule_update (ClutterStageWindow *stage_window,
   effective_sync_delay = MAX (sync_delay, 0);
 
   refresh_interval = clutter_stage_cogl_get_refresh_interval (stage_cogl);
-  if (refresh_interval == 0)
+  if (refresh_interval <= 0)
     {
       stage_cogl->update_time = now;
       return;
@@ -431,9 +458,6 @@ clutter_stage_cogl_schedule_update (ClutterStageWindow *stage_window,
       stage_cogl->update_time = now;
       return;
     }
-
-  if (min_render_time_allowed > max_render_time_allowed)
-    min_render_time_allowed = max_render_time_allowed;
 
   next_presentation_time = stage_cogl->last_presentation_time + refresh_interval;
 
@@ -514,11 +538,26 @@ clutter_stage_cogl_get_next_presentation_time (ClutterStageWindow *stage_window)
     }
 
   if (stage_cogl->next_presentation_time > 0 &&
-      stage_cogl->pending_swaps > 0)
+      stage_cogl->pending_swaps > 0 &&
+      stage_cogl->last_presentation_time > 0)
     {
-      return stage_cogl->next_presentation_time +
-             stage_cogl->pending_swaps *
-             clutter_stage_cogl_get_refresh_interval (stage_cogl);
+      int64_t refresh_interval = clutter_stage_cogl_get_refresh_interval (stage_cogl);
+
+      if (refresh_interval > 0)
+        {
+          int64_t slots = (int64_t) stage_cogl->pending_swaps + 1;
+
+          if (slots > 0 &&
+              refresh_interval <= G_MAXINT64 / slots &&
+              stage_cogl->last_presentation_time <= G_MAXINT64 - slots * refresh_interval)
+            {
+              int64_t min_queued_presentation_time =
+                stage_cogl->last_presentation_time + slots * refresh_interval;
+
+              return MAX (stage_cogl->next_presentation_time,
+                          min_queued_presentation_time);
+            }
+        }
     }
 
   return stage_cogl->next_presentation_time;
@@ -910,7 +949,6 @@ clutter_stage_cogl_redraw_view (ClutterStageWindow *stage_window,
   g_return_val_if_fail (!cairo_region_is_empty (fb_clip_region), FALSE);
 
   swap_with_damage = FALSE;
-  _clutter_stage_window_prepare_view_redraw (stage_window, view);
 
   if (has_buffer_age)
     {
@@ -1181,8 +1219,16 @@ _clutter_stage_cogl_init (ClutterStageCogl *stage)
   stage->probe_verify_frames_remaining = 0;
   stage->on_time_elapsed_us = 0;
   stage->triple_buffering_cooldown_us = TRIPLE_BUFFERING_COOLDOWN_BASE_US;
-  stage->debug_triple_buffering =
-    g_strcmp0 (g_getenv ("MUFFIN_DEBUG_TRIPLE_BUFFERING"), "1") == 0;
+  {
+    const char *debug_env = g_getenv ("MUFFIN_DEBUG_TRIPLE_BUFFERING");
+
+    stage->debug_triple_buffering =
+      debug_env != NULL &&
+      (g_strcmp0 (debug_env, "1") == 0 ||
+       g_ascii_strcasecmp (debug_env, "true") == 0 ||
+       g_ascii_strcasecmp (debug_env, "yes") == 0 ||
+       g_ascii_strcasecmp (debug_env, "on") == 0);
+  }
 }
 
 static void

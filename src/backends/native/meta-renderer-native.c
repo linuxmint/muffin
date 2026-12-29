@@ -1558,6 +1558,10 @@ meta_onscreen_native_check_gbm_triple_buffering (CoglOnscreen *onscreen)
       !onscreen_native->gbm.posted_fb ||
       !META_IS_DRM_BUFFER_GBM (onscreen_native->gbm.current_fb) ||
       !META_IS_DRM_BUFFER_GBM (onscreen_native->gbm.posted_fb) ||
+      meta_drm_buffer_gbm_get_surface (META_DRM_BUFFER_GBM (onscreen_native->gbm.current_fb)) !=
+        onscreen_native->gbm.surface ||
+      meta_drm_buffer_gbm_get_surface (META_DRM_BUFFER_GBM (onscreen_native->gbm.posted_fb)) !=
+        onscreen_native->gbm.surface ||
       onscreen_native->gbm.next_fb != NULL)
     return;
 
@@ -2419,6 +2423,8 @@ meta_onscreen_native_swap_buffers_with_damage (CoglOnscreen *onscreen,
   if (can_triple_buffer)
     {
       wait_for_next_fb_slot (onscreen);
+      if (onscreen_native->gbm.next_fb != NULL)
+        meta_onscreen_native_discard_queued_next_fb (onscreen);
       can_triple_buffer =
         meta_renderer_native_supports_triple_buffering (renderer_native);
     }
@@ -3862,7 +3868,11 @@ meta_renderer_native_prepare_view_redraw (MetaRendererNative *renderer_native,
 
   onscreen_native = onscreen_egl->platform;
   if (onscreen_native->gbm.next_fb != NULL)
-    wait_for_next_fb_slot (onscreen);
+    {
+      wait_for_next_fb_slot (onscreen);
+      if (!onscreen_native->gbm_supports_triple_buffering)
+        wait_for_pending_flips (onscreen);
+    }
 }
 
 void
@@ -4842,13 +4852,27 @@ meta_renderer_native_constructed (GObject *object)
   G_OBJECT_CLASS (meta_renderer_native_parent_class)->constructed (object);
 }
 
+static gboolean
+is_env_flag_enabled (const char *name)
+{
+  const char *value = g_getenv (name);
+
+  if (value == NULL)
+    return FALSE;
+
+  return (g_strcmp0 (value, "1") == 0 ||
+          g_ascii_strcasecmp (value, "true") == 0 ||
+          g_ascii_strcasecmp (value, "yes") == 0 ||
+          g_ascii_strcasecmp (value, "on") == 0);
+}
+
 static void
 meta_renderer_native_init (MetaRendererNative *renderer_native)
 {
   renderer_native->triple_buffering_enabled =
-    g_strcmp0 (g_getenv ("MUFFIN_DISABLE_TRIPLE_BUFFERING"), "1") != 0;
+    !is_env_flag_enabled ("MUFFIN_DISABLE_TRIPLE_BUFFERING");
   renderer_native->debug_triple_buffering =
-    g_strcmp0 (g_getenv ("MUFFIN_DEBUG_TRIPLE_BUFFERING"), "1") == 0;
+    is_env_flag_enabled ("MUFFIN_DEBUG_TRIPLE_BUFFERING");
   renderer_native->gpu_datas =
     g_hash_table_new_full (NULL, NULL,
                            NULL,

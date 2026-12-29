@@ -33,7 +33,7 @@
 #include "meta/meta-monitor-manager.h"
 #include "meta/util.h"
 
-#define NOTIFIED_SYNC_HISTORY_SIZE 32
+#define NOTIFIED_SYNC_HISTORY_SIZE 256
 
 static GQuark quark_view_frame_closure  = 0;
 
@@ -61,6 +61,9 @@ mark_frame_sync_notified (MetaStageNative *stage_native,
                           int64_t          global_frame_counter)
 {
   unsigned int i;
+
+  if (global_frame_counter < 0)
+    return FALSE;
 
   for (i = 0; i < NOTIFIED_SYNC_HISTORY_SIZE; i++)
     {

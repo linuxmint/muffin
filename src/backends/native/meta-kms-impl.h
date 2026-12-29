@@ -39,6 +39,7 @@ struct _MetaKmsImplClass
                                       MetaKmsPageFlipData *page_flip_data);
   void (* discard_pending_page_flips) (MetaKmsImpl *impl);
   void (* dispatch_idle) (MetaKmsImpl *impl);
+  int (* get_dispatch_timeout_ms) (MetaKmsImpl *impl);
   void (* notify_device_created) (MetaKmsImpl   *impl,
                                   MetaKmsDevice *impl_device);
 };
@@ -54,6 +55,8 @@ void meta_kms_impl_handle_page_flip_callback (MetaKmsImpl         *impl,
 void meta_kms_impl_discard_pending_page_flips (MetaKmsImpl *impl);
 
 void meta_kms_impl_dispatch_idle (MetaKmsImpl *impl);
+
+int meta_kms_impl_get_dispatch_timeout_ms (MetaKmsImpl *impl);
 
 void meta_kms_impl_notify_device_created (MetaKmsImpl   *impl,
                                           MetaKmsDevice *impl_device);

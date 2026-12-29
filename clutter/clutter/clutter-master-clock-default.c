@@ -33,6 +33,8 @@
 
 #include <cogl/cogl.h>
 #ifdef __linux__
+#include <errno.h>
+#include <stdint.h>
 #include <sys/timerfd.h>
 #include <unistd.h>
 #endif
@@ -196,8 +198,8 @@ clutter_clock_source_disarm_timer (ClutterClockSource *clock_source)
   if (clock_source->timer_fd < 0 || clock_source->armed_time_us == -1)
     return;
 
-  timerfd_settime (clock_source->timer_fd, TFD_TIMER_ABSTIME, &zero_spec, NULL);
-  clock_source->armed_time_us = -1;
+  if (timerfd_settime (clock_source->timer_fd, TFD_TIMER_ABSTIME, &zero_spec, NULL) == 0)
+    clock_source->armed_time_us = -1;
 }
 
 static gboolean
@@ -216,7 +218,10 @@ clutter_clock_source_arm_timer (ClutterClockSource *clock_source,
   its.it_value.tv_nsec = (target_time_us % G_USEC_PER_SEC) * 1000;
 
   if (timerfd_settime (clock_source->timer_fd, TFD_TIMER_ABSTIME, &its, NULL) != 0)
-    return FALSE;
+    {
+      clutter_clock_source_disarm_timer (clock_source);
+      return FALSE;
+    }
 
   clock_source->armed_time_us = target_time_us;
   return TRUE;
@@ -523,7 +528,18 @@ clutter_clock_prepare (GSource *source,
     }
 #endif
 
-  *timeout = (gint) ((min_update_time - now + 999) / 1000);
+  {
+    gint64 delta_us = min_update_time - now;
+    gint64 timeout_ms;
+
+    if (delta_us > G_MAXINT64 - 999)
+      *timeout = G_MAXINT;
+    else
+      {
+        timeout_ms = (delta_us + 999) / 1000;
+        *timeout = (gint) CLAMP (timeout_ms, 0, G_MAXINT);
+      }
+  }
   return FALSE;
 }
 
@@ -542,11 +558,17 @@ clutter_clock_check (GSource *source)
       uint64_t expirations;
       ssize_t bytes_read;
 
-      bytes_read = read (clock_source->timer_fd,
-                         &expirations,
-                         sizeof (expirations));
-      (void) bytes_read;
-      clock_source->armed_time_us = -1;
+      do
+        {
+          bytes_read = read (clock_source->timer_fd,
+                             &expirations,
+                             sizeof (expirations));
+        }
+      while (bytes_read == -1 && errno == EINTR);
+
+      if (bytes_read == (ssize_t) sizeof (expirations) ||
+          (bytes_read == -1 && errno == EAGAIN))
+        clock_source->armed_time_us = -1;
     }
 #endif
 

@@ -354,15 +354,37 @@ get_cached_crtc_refresh_rate (MetaKmsImplSimple *impl_simple,
 }
 
 static gboolean
-retry_page_flips (gpointer user_data)
+get_earliest_retry_time_us (MetaKmsImplSimple *impl_simple,
+                            uint64_t          *out_earliest_retry_time_us)
 {
-  MetaKmsImplSimple *impl_simple = META_KMS_IMPL_SIMPLE (user_data);
-  uint64_t now_us;
+  GList *l;
+  uint64_t earliest_retry_time_us = 0;
+
+  if (!impl_simple->pending_page_flip_retries)
+    return FALSE;
+
+  for (l = impl_simple->pending_page_flip_retries; l; l = l->next)
+    {
+      RetryPageFlipData *retry_page_flip_data = l->data;
+
+      if (l == impl_simple->pending_page_flip_retries ||
+          is_timestamp_earlier_than (retry_page_flip_data->retry_time_us,
+                                     earliest_retry_time_us))
+        earliest_retry_time_us = retry_page_flip_data->retry_time_us;
+    }
+
+  *out_earliest_retry_time_us = earliest_retry_time_us;
+  return TRUE;
+}
+
+static gboolean
+dispatch_due_page_flip_retries (MetaKmsImplSimple *impl_simple,
+                                uint64_t           now_us,
+                                gboolean           destroy_source)
+{
   GList *l;
 
   meta_assert_in_kms_impl (meta_kms_impl_get_kms (META_KMS_IMPL (impl_simple)));
-
-  now_us = g_source_get_time (impl_simple->retry_page_flips_source);
 
   l = impl_simple->pending_page_flip_retries;
   while (l)
@@ -403,10 +425,13 @@ retry_page_flips (gpointer user_data)
       if (ret == -EBUSY)
         {
           float refresh_rate;
+          uint64_t retry_delay_us;
 
           refresh_rate = get_cached_crtc_refresh_rate (impl_simple, crtc);
-          retry_page_flip_data->retry_time_us +=
-            (uint64_t) (G_USEC_PER_SEC / refresh_rate);
+          retry_delay_us = refresh_rate > 0.0f
+            ? (uint64_t) (G_USEC_PER_SEC / refresh_rate)
+            : (uint64_t) (G_USEC_PER_SEC / 60);
+          retry_page_flip_data->retry_time_us = now_us + retry_delay_us;
           l = l_next;
           continue;
         }
@@ -438,25 +463,21 @@ retry_page_flips (gpointer user_data)
 
   if (impl_simple->pending_page_flip_retries)
     {
-      GList *l;
       uint64_t earliest_retry_time_us = 0;
 
-      for (l = impl_simple->pending_page_flip_retries; l; l = l->next)
+      if (impl_simple->retry_page_flips_source &&
+          get_earliest_retry_time_us (impl_simple, &earliest_retry_time_us))
         {
-          RetryPageFlipData *retry_page_flip_data = l->data;
-
-          if (l == impl_simple->pending_page_flip_retries ||
-              is_timestamp_earlier_than (retry_page_flip_data->retry_time_us,
-                                         earliest_retry_time_us))
-            earliest_retry_time_us = retry_page_flip_data->retry_time_us;
+          g_source_set_ready_time (impl_simple->retry_page_flips_source,
+                                   earliest_retry_time_us);
         }
-
-      g_source_set_ready_time (impl_simple->retry_page_flips_source,
-                               earliest_retry_time_us);
       return G_SOURCE_CONTINUE;
     }
   else
     {
+      if (destroy_source && impl_simple->retry_page_flips_source)
+        g_source_destroy (impl_simple->retry_page_flips_source);
+
       g_clear_pointer (&impl_simple->retry_page_flips_source,
                        g_source_unref);
 
@@ -464,6 +485,17 @@ retry_page_flips (gpointer user_data)
 
       return G_SOURCE_REMOVE;
     }
+}
+
+static gboolean
+retry_page_flips (gpointer user_data)
+{
+  MetaKmsImplSimple *impl_simple = META_KMS_IMPL_SIMPLE (user_data);
+  uint64_t now_us;
+
+  now_us = g_source_get_time (impl_simple->retry_page_flips_source);
+
+  return dispatch_due_page_flip_retries (impl_simple, now_us, FALSE);
 }
 
 static void
@@ -480,7 +512,9 @@ schedule_retry_page_flip (MetaKmsImplSimple         *impl_simple,
   uint64_t retry_time_us;
 
   now_us = g_get_monotonic_time ();
-  retry_time_us = now_us + (uint64_t) (G_USEC_PER_SEC / refresh_rate);
+  retry_time_us = now_us + (refresh_rate > 0.0f
+                            ? (uint64_t) (G_USEC_PER_SEC / refresh_rate)
+                            : (uint64_t) (G_USEC_PER_SEC / 60));
 
   retry_page_flip_data = g_new0 (RetryPageFlipData, 1);
   *retry_page_flip_data = (RetryPageFlipData) {
@@ -544,9 +578,11 @@ clear_page_flip_datas (GList **page_flip_datas)
 }
 
 static gboolean
-mode_set_fallback_feedback_idle (gpointer user_data)
+dispatch_mode_set_fallback_feedback (MetaKmsImplSimple *impl_simple,
+                                     gboolean           destroy_source)
 {
-  MetaKmsImplSimple *impl_simple = user_data;
+  if (destroy_source && impl_simple->mode_set_fallback_feedback_source)
+    g_source_destroy (impl_simple->mode_set_fallback_feedback_source);
 
   g_clear_pointer (&impl_simple->mode_set_fallback_feedback_source,
                    g_source_unref);
@@ -564,6 +600,12 @@ mode_set_fallback_feedback_idle (gpointer user_data)
     }
 
   return G_SOURCE_REMOVE;
+}
+
+static gboolean
+mode_set_fallback_feedback_idle (gpointer user_data)
+{
+  return dispatch_mode_set_fallback_feedback (user_data, FALSE);
 }
 
 static gboolean
@@ -1068,7 +1110,34 @@ meta_kms_impl_simple_dispatch_idle (MetaKmsImpl *impl)
   MetaKmsImplSimple *impl_simple = META_KMS_IMPL_SIMPLE (impl);
 
   if (impl_simple->mode_set_fallback_feedback_source)
-    mode_set_fallback_feedback_idle (impl_simple);
+    dispatch_mode_set_fallback_feedback (impl_simple, TRUE);
+
+  if (impl_simple->pending_page_flip_retries)
+    dispatch_due_page_flip_retries (impl_simple, g_get_monotonic_time (), TRUE);
+}
+
+static int
+meta_kms_impl_simple_get_dispatch_timeout_ms (MetaKmsImpl *impl)
+{
+  MetaKmsImplSimple *impl_simple = META_KMS_IMPL_SIMPLE (impl);
+  uint64_t earliest_retry_time_us;
+  uint64_t now_us;
+  uint64_t delta_us;
+  uint64_t timeout_ms;
+
+  if (!get_earliest_retry_time_us (impl_simple, &earliest_retry_time_us))
+    return -1;
+
+  now_us = g_get_monotonic_time ();
+  if (!is_timestamp_earlier_than (now_us, earliest_retry_time_us))
+    return 0;
+
+  delta_us = earliest_retry_time_us - now_us;
+  if (delta_us > G_MAXUINT64 - 999)
+    return G_MAXINT;
+
+  timeout_ms = (delta_us + 999) / 1000;
+  return (int) MIN (timeout_ms, (uint64_t) G_MAXINT);
 }
 
 static void
@@ -1113,8 +1182,14 @@ meta_kms_impl_simple_finalize (GObject *object)
 static void
 meta_kms_impl_simple_init (MetaKmsImplSimple *impl_simple)
 {
+  const char *debug_env = g_getenv ("MUFFIN_DEBUG_TRIPLE_BUFFERING");
+
   impl_simple->debug_triple_buffering =
-    g_strcmp0 (g_getenv ("MUFFIN_DEBUG_TRIPLE_BUFFERING"), "1") == 0;
+    debug_env != NULL &&
+    (g_strcmp0 (debug_env, "1") == 0 ||
+     g_ascii_strcasecmp (debug_env, "true") == 0 ||
+     g_ascii_strcasecmp (debug_env, "yes") == 0 ||
+     g_ascii_strcasecmp (debug_env, "on") == 0);
   impl_simple->cached_mode_sets =
     g_hash_table_new_full (NULL,
                            NULL,
@@ -1134,5 +1209,6 @@ meta_kms_impl_simple_class_init (MetaKmsImplSimpleClass *klass)
   impl_class->handle_page_flip_callback = meta_kms_impl_simple_handle_page_flip_callback;
   impl_class->discard_pending_page_flips = meta_kms_impl_simple_discard_pending_page_flips;
   impl_class->dispatch_idle = meta_kms_impl_simple_dispatch_idle;
+  impl_class->get_dispatch_timeout_ms = meta_kms_impl_simple_get_dispatch_timeout_ms;
   impl_class->notify_device_created = meta_kms_impl_simple_notify_device_created;
 }

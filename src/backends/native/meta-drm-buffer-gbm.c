@@ -57,6 +57,12 @@ meta_drm_buffer_gbm_get_bo (MetaDrmBufferGbm *buffer_gbm)
   return buffer_gbm->bo;
 }
 
+struct gbm_surface *
+meta_drm_buffer_gbm_get_surface (MetaDrmBufferGbm *buffer_gbm)
+{
+  return buffer_gbm->surface;
+}
+
 static gboolean
 init_fb_id (MetaDrmBufferGbm  *buffer_gbm,
             struct gbm_bo     *bo,

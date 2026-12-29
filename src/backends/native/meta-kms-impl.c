@@ -71,6 +71,17 @@ meta_kms_impl_dispatch_idle (MetaKmsImpl *impl)
   META_KMS_IMPL_GET_CLASS (impl)->dispatch_idle (impl);
 }
 
+int
+meta_kms_impl_get_dispatch_timeout_ms (MetaKmsImpl *impl)
+{
+  MetaKmsImplClass *impl_class = META_KMS_IMPL_GET_CLASS (impl);
+
+  if (!impl_class->get_dispatch_timeout_ms)
+    return -1;
+
+  return impl_class->get_dispatch_timeout_ms (impl);
+}
+
 void
 meta_kms_impl_notify_device_created (MetaKmsImpl   *impl,
                                      MetaKmsDevice *device)

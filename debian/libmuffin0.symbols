@@ -32,7 +32,9 @@ libmuffin-clutter-0.so.0 libmuffin0 #MINVER#
  _clutter_process_event@Base 5.3.0
  _clutter_set_sync_to_vblank@Base 5.3.0
  _clutter_stage_cogl_get_type@Base 5.3.0
+ _clutter_stage_cogl_note_swap_submitted@Base 6.8.9
  _clutter_stage_cogl_presented@Base 5.3.0
+ _clutter_stage_cogl_reset_triple_buffering@Base 6.8.9
  _clutter_stage_get_state@Base 5.3.0
  _clutter_stage_get_window@Base 5.3.0
  _clutter_stage_is_activated@Base 5.3.0
@@ -40,6 +42,7 @@ libmuffin-clutter-0.so.0 libmuffin0 #MINVER#
  _clutter_stage_set_window@Base 5.3.0
  _clutter_stage_update_state@Base 5.3.0
  _clutter_stage_window_get_geometry@Base 5.3.0
+ _clutter_stage_window_supports_triple_buffering@Base 6.8.9
  _clutter_threads_acquire_lock@Base 5.3.0
  _clutter_threads_release_lock@Base 5.3.0
  cally_accessibility_init@Base 5.3.0
@@ -2552,6 +2555,8 @@ libmuffin.so.0 libmuffin0 #MINVER#
  meta_stack_tracker_get_stack@Base 5.3.0
  meta_stage_get_type@Base 5.3.0
  meta_stage_is_focused@Base 5.3.0
+ (arch=linux-any)meta_stage_native_get_type@Base 6.8.9
+ (arch=linux-any)meta_stage_native_handle_frame_event@Base 6.8.9
  meta_stage_x11_get_type@Base 5.3.0
  meta_startup_notification_create_launcher@Base 5.3.0
  meta_startup_notification_get_sequences@Base 5.3.0
