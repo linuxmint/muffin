@@ -1234,6 +1234,37 @@ meta_compositor_switch_workspace (MetaCompositor     *compositor,
     }
 }
 
+/* Whether the window actors parented to @group come in the order of
+ * @windows. The desktop windows live in bottom_window_group, so a restack
+ * among them alone does not show in the window group's own children. */
+static gboolean
+group_in_stack_order (ClutterActor *group,
+                      GList        *windows)
+{
+  GList *children, *l;
+  GList *expected = windows;
+  gboolean in_order = TRUE;
+
+  children = clutter_actor_get_children (group);
+  for (l = children; l != NULL && in_order; l = l->next)
+    {
+      if (!META_IS_WINDOW_ACTOR (l->data))
+        continue;
+
+      while (expected != NULL &&
+             clutter_actor_get_parent (expected->data) != group)
+        expected = expected->next;
+
+      if (expected != NULL && expected->data == l->data)
+        expected = expected->next;
+      else
+        in_order = FALSE;
+    }
+  g_list_free (children);
+
+  return in_order;
+}
+
 static void
 sync_actor_stacking (MetaCompositor *compositor)
 {
@@ -1269,6 +1300,10 @@ sync_actor_stacking (MetaCompositor *compositor)
     }
 
   g_clear_pointer (&children, g_list_free);
+
+  if (!reordered &&
+      !group_in_stack_order (priv->bottom_window_group, priv->windows))
+    reordered = TRUE;
 
   if (!reordered)
     return;
