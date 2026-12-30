@@ -1305,7 +1305,14 @@ meta_window_wayland_finish_move_resize (MetaWindow              *window,
       }
     else if (needs_reconfigure)
       {
-        surface_state_changed (window);
+        gboolean client_acked_size =
+          acked_configuration &&
+          acked_configuration->has_size &&
+          acked_configuration->width == wl_window->last_sent_rect.width &&
+          acked_configuration->height == wl_window->last_sent_rect.height;
+
+        if (!client_acked_size)
+          surface_state_changed (window);
       }
   }
 
