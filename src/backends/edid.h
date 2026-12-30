@@ -190,4 +190,25 @@ struct MonitorInfo
 
 MonitorInfo *decode_edid (const uchar *data);
 
+/* HDR capabilities, read from the CTA-861 extension blocks: the
+ * Colorimetry data block and the HDR Static Metadata data block.
+ * Luminances are in cd/m²; 0 means the sink did not give the value. */
+typedef struct MonitorHdrInfo
+{
+  int		supports_traditional_sdr;
+  int		supports_pq;		/* SMPTE ST 2084 */
+  int		supports_hlg;
+  int		supports_bt2020_rgb;
+  int		supports_bt2020_ycc;
+
+  double	max_luminance;
+  double	max_frame_avg_luminance;
+  double	min_luminance;
+} MonitorHdrInfo;
+
+/* Returns 1 if a CTA-861 extension was found, 0 otherwise. */
+int decode_edid_hdr (const uchar   *edid,
+                     size_t         size,
+                     MonitorHdrInfo *hdr);
+
 #endif

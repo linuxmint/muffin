@@ -55,6 +55,11 @@ typedef struct _ClutterStageViewPrivate
   CoglOffscreen *offscreen;
   CoglPipeline *offscreen_pipeline;
 
+  /* Shown instead of the offscreen, see
+   * clutter_stage_view_set_passthrough_texture(). */
+  CoglTexture *passthrough_texture;
+  CoglPipeline *passthrough_pipeline;
+
   gboolean use_shadowfb;
   struct {
     struct {
@@ -419,12 +424,59 @@ init_shadowfb (ClutterStageView *view)
     }
 }
 
+static void
+paint_passthrough_texture (ClutterStageView *view,
+                           CoglFramebuffer  *dst_framebuffer)
+{
+  ClutterStageViewPrivate *priv =
+    clutter_stage_view_get_instance_private (view);
+  cairo_rectangle_int_t view_layout;
+  cairo_region_t *region;
+
+  if (!priv->passthrough_pipeline)
+    {
+      CoglContext *cogl_context =
+        cogl_framebuffer_get_context (priv->framebuffer);
+
+      priv->passthrough_pipeline = cogl_pipeline_new (cogl_context);
+      cogl_pipeline_set_layer_filters (priv->passthrough_pipeline, 0,
+                                       COGL_PIPELINE_FILTER_NEAREST,
+                                       COGL_PIPELINE_FILTER_NEAREST);
+      cogl_pipeline_set_layer_wrap_mode (priv->passthrough_pipeline, 0,
+                                         COGL_PIPELINE_WRAP_MODE_CLAMP_TO_EDGE);
+      cogl_pipeline_set_blend (priv->passthrough_pipeline,
+                               "RGBA = ADD (SRC_COLOR, 0)", NULL);
+    }
+
+  cogl_pipeline_set_layer_texture (priv->passthrough_pipeline, 0,
+                                   priv->passthrough_texture);
+
+  /* The whole view, whatever was redrawn: the texture replaces all of it. */
+  clutter_stage_view_get_layout (view, &view_layout);
+  region = cairo_region_create_rectangle (&view_layout);
+  paint_transformed_framebuffer (view,
+                                 priv->passthrough_pipeline,
+                                 priv->offscreen,
+                                 dst_framebuffer,
+                                 region);
+  cairo_region_destroy (region);
+}
+
 void
 clutter_stage_view_after_paint (ClutterStageView *view,
                                 cairo_region_t   *redraw_clip)
 {
   ClutterStageViewPrivate *priv =
     clutter_stage_view_get_instance_private (view);
+
+  if (priv->offscreen && priv->passthrough_texture)
+    {
+      paint_passthrough_texture (view,
+                                 priv->shadow.framebuffer ?
+                                 COGL_FRAMEBUFFER (priv->shadow.framebuffer) :
+                                 priv->framebuffer);
+      return;
+    }
 
   if (priv->offscreen)
     {
@@ -977,6 +1029,42 @@ clutter_stage_view_assign_next_scanout (ClutterStageView *view,
   g_set_object (&priv->next_scanout, scanout);
 }
 
+/**
+ * clutter_stage_view_set_passthrough_texture: (skip)
+ * @view: a #ClutterStageView
+ * @texture: (nullable): the texture to show, or %NULL
+ *
+ * For a view that composites into an offscreen: copy @texture, which must
+ * have the size of the view, to the onscreen as is, instead of the
+ * offscreen and whatever conversion its blit does. A client buffer that
+ * covers the view and is already in the encoding of the output (such as
+ * PQ on an HDR output) keeps its full range this way when it can not be
+ * scanned out. Set it again before every frame; %NULL goes back to the
+ * offscreen.
+ */
+void
+clutter_stage_view_set_passthrough_texture (ClutterStageView *view,
+                                            CoglTexture      *texture)
+{
+  ClutterStageViewPrivate *priv =
+    clutter_stage_view_get_instance_private (view);
+
+  if (!priv->offscreen)
+    texture = NULL;
+
+  if (priv->passthrough_texture == texture)
+    return;
+
+  /* What the onscreen holds outside the redraw clip changes either way. */
+  if (!priv->passthrough_texture != !texture)
+    clutter_stage_view_add_redraw_clip (view, NULL);
+
+  if (texture)
+    cogl_object_ref (texture);
+  g_clear_pointer (&priv->passthrough_texture, cogl_object_unref);
+  priv->passthrough_texture = texture;
+}
+
 CoglScanout *
 clutter_stage_view_take_scanout (ClutterStageView *view)
 {
@@ -1108,6 +1196,8 @@ clutter_stage_view_dispose (GObject *object)
   g_clear_pointer (&priv->offscreen, cogl_object_unref);
   g_clear_pointer (&priv->offscreen_pipeline, cogl_object_unref);
   g_clear_pointer (&priv->redraw_clip, cairo_region_destroy);
+  g_clear_pointer (&priv->passthrough_texture, cogl_object_unref);
+  g_clear_pointer (&priv->passthrough_pipeline, cogl_object_unref);
 
   /* An assigned scanout is only consumed by a view that goes on to redraw, so
    * one can still be pending here. It holds a buffer use count, and the client

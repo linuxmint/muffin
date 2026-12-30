@@ -48,6 +48,7 @@
 #include "backends/edid.h"
 #include "backends/meta-backend-private.h"
 #include "backends/meta-crtc.h"
+#include "backends/meta-hdr.h"
 #include "backends/meta-logical-monitor.h"
 #include "backends/meta-monitor.h"
 #include "backends/meta-monitor-config-manager.h"
@@ -735,6 +736,28 @@ meta_monitor_manager_apply_monitors_config (MetaMonitorManager      *manager,
     }
 
   return TRUE;
+}
+
+/* Applies the current configuration again, so that every view is rebuilt
+ * and every CRTC goes through a mode set. Used when the output encoding
+ * (HDR) changes without the layout changing. */
+void
+meta_monitor_manager_reapply_current_config (MetaMonitorManager *manager)
+{
+  MetaMonitorsConfig *config;
+  g_autoptr (GError) error = NULL;
+
+  config = meta_monitor_config_manager_get_current (manager->config_manager);
+  if (!config)
+    return;
+
+  g_object_ref (config);
+  if (!meta_monitor_manager_apply_monitors_config (manager, config,
+                                                   META_MONITORS_CONFIG_METHOD_TEMPORARY,
+                                                   &error))
+    g_warning ("Failed to apply the monitor configuration again: %s",
+               error->message);
+  g_object_unref (config);
 }
 
 gboolean
@@ -1751,6 +1774,11 @@ meta_monitor_manager_handle_get_current_state (MetaDBusDisplayConfig *skeleton,
       g_variant_builder_add (&monitor_properties_builder, "{sv}",
                              "is-builtin",
                              g_variant_new_boolean (is_builtin));
+
+      if (meta_output_can_drive_hdr (meta_monitor_get_main_output (monitor)))
+        g_variant_builder_add (&monitor_properties_builder, "{sv}",
+                               "is-hdr-capable",
+                               g_variant_new_boolean (TRUE));
 
       display_name = meta_monitor_get_display_name (monitor);
       g_variant_builder_add (&monitor_properties_builder, "{sv}",
@@ -3419,6 +3447,21 @@ meta_output_parse_edid (MetaOutput *output,
 
       g_free (parsed_edid);
     }
+
+  {
+    MonitorHdrInfo hdr;
+    gconstpointer data = g_bytes_get_data (edid, &len);
+
+    if (decode_edid_hdr (data, len, &hdr))
+      {
+        output->hdr_caps.supports_pq = hdr.supports_pq;
+        output->hdr_caps.supports_hlg = hdr.supports_hlg;
+        output->hdr_caps.supports_bt2020 = hdr.supports_bt2020_rgb;
+        output->hdr_caps.max_luminance = hdr.max_luminance;
+        output->hdr_caps.max_frame_avg_luminance = hdr.max_frame_avg_luminance;
+        output->hdr_caps.min_luminance = hdr.min_luminance;
+      }
+  }
 
  out:
   if (!output->vendor)

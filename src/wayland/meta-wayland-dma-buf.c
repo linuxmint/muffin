@@ -954,7 +954,7 @@ scanout_tranche_accepts_format (MetaCrtc                *crtc,
 {
   uint32_t scanout_format = drm_format_to_scanout_format (format->drm_format);
 
-  if (scanout_format != meta_renderer_native_get_onscreen_drm_format ())
+  if (scanout_format != meta_renderer_native_get_crtc_scanout_format (crtc))
     return FALSE;
 
   if (format->drm_modifier == DRM_FORMAT_MOD_INVALID)

@@ -30,6 +30,7 @@
 #include "compositor/meta-shaped-texture-private.h"
 #include "compositor/meta-surface-actor.h"
 #include "meta/meta-cursor-tracker.h"
+#include "wayland/meta-wayland-color-management.h"
 #include "wayland/meta-wayland-pointer-constraints.h"
 #include "wayland/meta-wayland-types.h"
 
@@ -125,6 +126,10 @@ struct _MetaWaylandSurfaceState
   gboolean has_new_viewport_dst_size;
   int viewport_dst_width;
   int viewport_dst_height;
+
+  /* wp_color_management_surface_v1 */
+  gboolean has_new_color_encoding;
+  MetaWaylandColorEncoding color_encoding;
 
   GSList *subsurface_placement_ops;
 };
@@ -248,6 +253,13 @@ struct _MetaWaylandSurface
     int dst_width;
     int dst_height;
   } viewport;
+
+  /* wp_color_management_surface_v1 */
+  struct {
+    struct wl_resource *resource;
+    gulong destroy_handler_id;
+    MetaWaylandColorEncoding encoding;
+  } color;
 
   /* table of seats for which shortcuts are inhibited */
   GHashTable *shortcut_inhibited_seats;

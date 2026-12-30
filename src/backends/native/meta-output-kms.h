@@ -34,6 +34,12 @@ void meta_output_kms_set_power_save_mode (MetaOutput    *output,
 void meta_output_kms_set_underscan (MetaOutput    *output,
                                     MetaKmsUpdate *kms_update);
 
+/* sdr_white: luminance of SDR white in cd/m² to turn HDR on, 0 to turn it
+ * off. */
+void meta_output_kms_set_hdr (MetaOutput    *output,
+                              MetaKmsUpdate *kms_update,
+                              float          sdr_white);
+
 gboolean meta_output_kms_can_clone (MetaOutput *output,
                                     MetaOutput *other_output);
 
