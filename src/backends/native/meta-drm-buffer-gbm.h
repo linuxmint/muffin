@@ -46,4 +46,6 @@ MetaDrmBufferGbm * meta_drm_buffer_gbm_new_take (MetaGpuKms     *gpu_kms,
 
 struct gbm_bo * meta_drm_buffer_gbm_get_bo (MetaDrmBufferGbm *buffer_gbm);
 
+struct gbm_surface * meta_drm_buffer_gbm_get_surface (MetaDrmBufferGbm *buffer_gbm);
+
 #endif /* META_DRM_BUFFER_GBM_H */

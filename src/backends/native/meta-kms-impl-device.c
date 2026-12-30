@@ -118,6 +118,7 @@ meta_kms_impl_device_dispatch (MetaKmsImplDevice  *impl_device,
       if (drmHandleEvent (impl_device->fd, &drm_event_context) != 0)
         {
           struct pollfd pfd;
+          int timeout_ms;
           int ret;
 
           if (errno != EAGAIN)
@@ -128,13 +129,28 @@ meta_kms_impl_device_dispatch (MetaKmsImplDevice  *impl_device,
               return FALSE;
             }
 
+          timeout_ms = meta_kms_impl_get_dispatch_timeout_ms (impl_device->impl);
+          if (timeout_ms == 0)
+            return TRUE;
+
           pfd.fd = impl_device->fd;
           pfd.events = POLL_IN | POLL_ERR;
           do
             {
-              ret = poll (&pfd, 1, -1);
+              ret = poll (&pfd, 1, timeout_ms);
             }
           while (ret == -1 && errno == EINTR);
+
+          if (ret == 0)
+            return TRUE;
+
+          if (ret == -1)
+            {
+              g_set_error_literal (error, G_IO_ERROR,
+                                   g_io_error_from_errno (errno),
+                                   strerror (errno));
+              return FALSE;
+            }
         }
       else
         {

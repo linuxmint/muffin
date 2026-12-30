@@ -63,6 +63,11 @@ struct _ClutterStageWindowInterface
   void              (* finish_frame)            (ClutterStageWindow *stage_window);
 
   int64_t           (* get_next_presentation_time) (ClutterStageWindow *stage_window);
+
+  gboolean          (* supports_triple_buffering)  (ClutterStageWindow *stage_window);
+
+  void              (* prepare_view_redraw)        (ClutterStageWindow *stage_window,
+                                                    ClutterStageView   *view);
 };
 
 ClutterActor *    _clutter_stage_window_get_wrapper        (ClutterStageWindow *window);
@@ -104,6 +109,12 @@ void              _clutter_stage_window_finish_frame            (ClutterStageWin
 int64_t           _clutter_stage_window_get_frame_counter       (ClutterStageWindow *window);
 
 int64_t           _clutter_stage_window_get_next_presentation_time (ClutterStageWindow *window);
+
+CLUTTER_EXPORT
+gboolean          _clutter_stage_window_supports_triple_buffering  (ClutterStageWindow *window);
+
+void              _clutter_stage_window_prepare_view_redraw        (ClutterStageWindow *window,
+                                                                    ClutterStageView   *view);
 
 G_END_DECLS
 

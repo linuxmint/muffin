@@ -267,22 +267,27 @@ meta_kms_callback_data_free (MetaKmsCallbackData *callback_data)
 static int
 flush_callbacks (MetaKms *kms)
 {
-  GList *l;
   int callback_count = 0;
 
   meta_assert_not_in_kms_impl (kms);
 
-  for (l = kms->pending_callbacks; l; l = l->next)
+  while (kms->pending_callbacks)
     {
-      MetaKmsCallbackData *callback_data = l->data;
+      GList *callbacks;
+      GList *l;
 
-      callback_data->callback (kms, callback_data->user_data);
-      meta_kms_callback_data_free (callback_data);
-      callback_count++;
+      callbacks = g_steal_pointer (&kms->pending_callbacks);
+      for (l = callbacks; l; l = l->next)
+        {
+          MetaKmsCallbackData *callback_data = l->data;
+
+          callback_data->callback (kms, callback_data->user_data);
+          meta_kms_callback_data_free (callback_data);
+          callback_count++;
+        }
+
+      g_list_free (callbacks);
     }
-
-  g_list_free (kms->pending_callbacks);
-  kms->pending_callbacks = NULL;
 
   return callback_count;
 }
@@ -292,9 +297,10 @@ callback_idle (gpointer user_data)
 {
   MetaKms *kms = user_data;
 
-  flush_callbacks (kms);
-
   kms->callback_source_id = 0;
+  flush_callbacks (kms);
+  g_clear_handle_id (&kms->callback_source_id, g_source_remove);
+
   return G_SOURCE_REMOVE;
 }
 
@@ -315,7 +321,12 @@ meta_kms_queue_callback (MetaKms         *kms,
   kms->pending_callbacks = g_list_append (kms->pending_callbacks,
                                           callback_data);
   if (!kms->callback_source_id)
-    kms->callback_source_id = g_idle_add (callback_idle, kms);
+    {
+      kms->callback_source_id = g_idle_add_full (G_PRIORITY_HIGH,
+                                                 callback_idle,
+                                                 kms,
+                                                 NULL);
+    }
 }
 
 int

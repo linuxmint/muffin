@@ -50,12 +50,23 @@ struct _ClutterStageCogl
   int64_t last_update_time;
   int64_t next_presentation_time;
 
-  /* We only enable clipped redraws after 2 frames, since we've seen
-   * a lot of drivers can struggle to get going and may output some
-   * junk frames to start with. */
   unsigned int frame_count;
 
   gint last_sync_delay;
+
+  gboolean triple_buffering_active;
+  gboolean triple_buffering_probe_double;
+  gboolean debug_triple_buffering;
+  unsigned int probe_verify_frames_remaining;
+  gint64 on_time_elapsed_us;
+  gint64 triple_buffering_cooldown_us;
+  gint64 debug_fps_window_start_us;
+  gint64 debug_fps_max_delta_us;
+  unsigned int debug_fps_frames;
+  unsigned int debug_fps_triple_frames;
+  uint64_t frames_double_buffered;
+  uint64_t frames_triple_buffered;
+  uint64_t full_redraw_fallbacks;
 };
 
 struct _ClutterStageCoglClass
@@ -70,6 +81,12 @@ CLUTTER_EXPORT
 void _clutter_stage_cogl_presented (ClutterStageCogl *stage_cogl,
                                     CoglFrameEvent    frame_event,
                                     ClutterFrameInfo *frame_info);
+
+CLUTTER_EXPORT
+void _clutter_stage_cogl_reset_triple_buffering (ClutterStageCogl *stage_cogl);
+
+CLUTTER_EXPORT
+void _clutter_stage_cogl_note_swap_submitted (ClutterStageCogl *stage_cogl);
 
 G_END_DECLS
 

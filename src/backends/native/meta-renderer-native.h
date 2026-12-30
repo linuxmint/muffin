@@ -59,6 +59,14 @@ void meta_renderer_native_finish_frame (MetaRendererNative *renderer_native);
 
 int64_t meta_renderer_native_get_frame_counter (MetaRendererNative *renderer_native);
 
+gboolean meta_renderer_native_supports_triple_buffering (MetaRendererNative *renderer_native);
+
+void meta_renderer_native_prepare_view_redraw (MetaRendererNative *renderer_native,
+                                               ClutterStageView   *stage_view);
+
+void meta_renderer_native_set_paused (MetaRendererNative *renderer_native,
+                                      gboolean            paused);
+
 void meta_renderer_native_reset_modes (MetaRendererNative *renderer_native);
 
 gboolean meta_onscreen_native_is_buffer_scanout_compatible (CoglOnscreen *onscreen,
