@@ -116,7 +116,9 @@ on_notify_stage_color (GObject              *stage,
 static void
 free_display_background (MetaDisplayBackground *background)
 {
-  set_texture (background, NULL);
+  meta_x11_error_trap_push (background->x11_display);
+  g_clear_pointer (&background->texture, cogl_object_unref);
+  meta_x11_error_trap_pop (background->x11_display);
 
   if (background->display != NULL)
     {
@@ -126,6 +128,12 @@ free_display_background (MetaDisplayBackground *background)
                                             background);
       background->display = NULL;
     }
+}
+
+static void
+on_x11_display_closing (MetaDisplay *display)
+{
+  g_object_set_data (G_OBJECT (display), "meta-display-background", NULL);
 }
 
 static MetaDisplayBackground *
@@ -148,6 +156,8 @@ meta_display_background_get (MetaDisplay *display)
       stage = meta_get_stage_for_display (display);
       g_signal_connect (stage, "notify::background-color",
                         G_CALLBACK (on_notify_stage_color), background);
+      g_signal_connect (display, "x11-display-closing",
+                        G_CALLBACK (on_x11_display_closing), NULL);
 
       meta_x11_background_actor_update (display);
     }
