@@ -159,6 +159,7 @@ struct _MetaMonitorManager
  *   configuration.
  *
  * @set_power_save_mode: Sets the #MetaPowerSave mode (for all displays).
+ *   Returns %FALSE if the mode could not be changed.
  *
  * @change_backlight: Changes the backlight intensity to the given value (in
  *   percent).
@@ -207,8 +208,8 @@ struct _MetaMonitorManagerClass
   void (*update_screen_size_derived)  (MetaMonitorManager *,
                                        MetaMonitorsConfig *);
 
-  void (*set_power_save_mode) (MetaMonitorManager *,
-                               MetaPowerSave);
+  gboolean (*set_power_save_mode) (MetaMonitorManager *,
+                                   MetaPowerSave);
 
   void (*change_backlight) (MetaMonitorManager *,
                             MetaOutput         *,

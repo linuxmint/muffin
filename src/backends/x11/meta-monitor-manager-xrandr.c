@@ -144,30 +144,33 @@ meta_monitor_manager_xrandr_read_current_state (MetaMonitorManager *manager)
   MetaMonitorManagerClass *parent_class =
     META_MONITOR_MANAGER_CLASS (meta_monitor_manager_xrandr_parent_class);
   Display *xdisplay = meta_monitor_manager_xrandr_get_xdisplay (manager_xrandr);
-  BOOL dpms_capable, dpms_enabled;
+  BOOL dpms_enabled;
   CARD16 dpms_state;
   MetaPowerSave power_save_mode;
 
-  dpms_capable = DPMSCapable (xdisplay);
-
-  if (dpms_capable &&
-      DPMSInfo (xdisplay, &dpms_state, &dpms_enabled) &&
-      dpms_enabled)
-    power_save_mode = x11_dpms_state_to_power_save (dpms_state);
-  else
+  /* DPMS can be turned off and on at any time, e.g. by a video player, so being
+   * off doesn't mean that it's unsupported. The monitors are on meanwhile.
+   */
+  if (!DPMSCapable (xdisplay) ||
+      !DPMSInfo (xdisplay, &dpms_state, &dpms_enabled))
     power_save_mode = META_POWER_SAVE_UNSUPPORTED;
+  else if (!dpms_enabled)
+    power_save_mode = META_POWER_SAVE_ON;
+  else
+    power_save_mode = x11_dpms_state_to_power_save (dpms_state);
 
   meta_monitor_manager_power_save_mode_changed (manager, power_save_mode);
 
   parent_class->read_current_state (manager);
 }
 
-static void
+static gboolean
 meta_monitor_manager_xrandr_set_power_save_mode (MetaMonitorManager *manager,
 						 MetaPowerSave       mode)
 {
   MetaMonitorManagerXrandr *manager_xrandr = META_MONITOR_MANAGER_XRANDR (manager);
-  CARD16 state;
+  BOOL dpms_enabled;
+  CARD16 current_state, state;
 
   switch (mode) {
   case META_POWER_SAVE_ON:
@@ -183,11 +186,18 @@ meta_monitor_manager_xrandr_set_power_save_mode (MetaMonitorManager *manager,
     state = DPMSModeOff;
     break;
   default:
-    return;
+    return FALSE;
   }
+
+  /* While DPMS is off, the monitors stay on */
+  if (!DPMSInfo (manager_xrandr->xdisplay, &current_state, &dpms_enabled) ||
+      !dpms_enabled)
+    return mode == META_POWER_SAVE_ON;
 
   DPMSForceLevel (manager_xrandr->xdisplay, state);
   DPMSSetTimeouts (manager_xrandr->xdisplay, 0, 0, 0);
+
+  return TRUE;
 }
 
 static void

@@ -585,8 +585,12 @@ power_save_mode_changed (MetaMonitorManager *manager,
     }
 
   klass = META_MONITOR_MANAGER_GET_CLASS (manager);
-  if (klass->set_power_save_mode)
-    klass->set_power_save_mode (manager, mode);
+  if (klass->set_power_save_mode &&
+      !klass->set_power_save_mode (manager, mode))
+    {
+      meta_dbus_display_config_set_power_save_mode (manager->display_config, priv->power_save_mode);
+      return;
+    }
 
   meta_monitor_manager_power_save_mode_changed (manager, mode);
 }
