@@ -7325,6 +7325,34 @@ end_grab_op (MetaWindow *window,
   meta_display_end_grab_op (window->display, clutter_event_get_time (event));
 }
 
+/* The pointer can move or resize the window during a keyboard grab as well, but
+ * it must not undo the steps made with the arrow keys. Each step warps the
+ * pointer, so ignore the motion events that causes, and small movements, until
+ * the pointer is clearly away from where it was last warped to.
+ */
+#define KEYBOARD_GRAB_POINTER_THRESHOLD 8
+#define KEYBOARD_GRAB_WARP_DELAY_US (100 * 1000)
+
+static gboolean
+should_follow_pointer (MetaDisplay *display,
+                       int          x,
+                       int          y)
+{
+  if (meta_grab_op_is_mouse (display->grab_op) ||
+      display->grab_op == META_GRAB_OP_KEYBOARD_RESIZING_UNKNOWN ||
+      display->grab_follow_pointer)
+    return TRUE;
+
+  if (g_get_monotonic_time () - display->grab_last_warp_time < KEYBOARD_GRAB_WARP_DELAY_US)
+    return FALSE;
+
+  display->grab_follow_pointer =
+    ABS (x - display->grab_anchor_root_x) >= KEYBOARD_GRAB_POINTER_THRESHOLD ||
+    ABS (y - display->grab_anchor_root_y) >= KEYBOARD_GRAB_POINTER_THRESHOLD;
+
+  return display->grab_follow_pointer;
+}
+
 gboolean
 meta_window_handle_mouse_grab_op_event  (MetaWindow         *window,
                                          const ClutterEvent *event)
@@ -7385,15 +7413,14 @@ meta_window_handle_mouse_grab_op_event  (MetaWindow         *window,
       meta_display_check_threshold_reached (window->display, x, y);
       if (meta_grab_op_is_moving (window->display->grab_op))
         {
-          if (meta_grab_op_is_mouse (window->display->grab_op))
+          if (should_follow_pointer (window->display, x, y))
             update_move (window,
                          modifier_state & CLUTTER_SHIFT_MASK,
                          x, y);
         }
       else if (meta_grab_op_is_resizing (window->display->grab_op))
         {
-          if (meta_grab_op_is_mouse (window->display->grab_op) ||
-              window->display->grab_op == META_GRAB_OP_KEYBOARD_RESIZING_UNKNOWN)
+          if (should_follow_pointer (window->display, x, y))
             update_resize (window,
                            modifier_state & CLUTTER_SHIFT_MASK || (window->htile_match != NULL || window->vtile_match != NULL),
                            x, y,
@@ -7783,6 +7810,8 @@ warp_grab_pointer (MetaWindow          *window,
   display->grab_anchor_root_y = *y;
   display->grab_latest_motion_x = *x;
   display->grab_latest_motion_y = *y;
+  display->grab_follow_pointer = FALSE;
+  display->grab_last_warp_time = g_get_monotonic_time ();
   meta_window_get_frame_rect (window,
                               &display->grab_anchor_window_pos);
 

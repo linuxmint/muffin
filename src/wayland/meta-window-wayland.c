@@ -1267,7 +1267,8 @@ meta_window_wayland_finish_move_resize (MetaWindow              *window,
   meta_window_move_resize_internal (window, flags, gravity, rect);
 
   if (is_window_being_resized &&
-      meta_grab_op_is_keyboard (window->display->grab_op))
+      meta_grab_op_is_keyboard (window->display->grab_op) &&
+      !window->display->grab_follow_pointer)
     {
       meta_window_update_keyboard_resize (window, FALSE);
     }

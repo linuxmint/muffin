@@ -176,6 +176,8 @@ struct _MetaDisplay
   int           grab_tile_target_monitor;
   int         grab_latest_motion_x;
   int         grab_latest_motion_y;
+  gboolean    grab_follow_pointer; /* These are only relevant for */
+  int64_t     grab_last_warp_time; /* keyboard grabs.             */
   guint       grab_have_pointer : 1;
   guint       grab_have_keyboard : 1;
   guint       grab_frame_action : 1;
