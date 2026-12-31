@@ -411,7 +411,7 @@ start (MetaPlugin *plugin)
   MetaMonitorManager *monitor_manager = meta_monitor_manager_get ();
 
   self->priv->background_group = clutter_actor_new ();
-  clutter_actor_insert_child_below (meta_get_window_group_for_display (display),
+  clutter_actor_insert_child_below (meta_get_bottom_window_group_for_display (display),
                                     self->priv->background_group, NULL);
 
   g_signal_connect (monitor_manager, "monitors-changed",
