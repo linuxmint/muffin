@@ -4105,9 +4105,23 @@ meta_window_x11_create_sync_request_alarm (MetaWindow *window)
   values.trigger.counter = window->sync_request_counter;
   values.trigger.test_type = XSyncPositiveComparison;
 
-  /* Initialize to one greater than the current value */
+  /* An extended counter may advance between XSyncQueryCounter() and
+   * XSyncCreateAlarm(). A relative threshold would miss that transition
+   * and could leave updates frozen at an odd serial indefinitely. */
   values.trigger.value_type = XSyncRelative;
   XSyncIntToValue (&values.trigger.wait_value, 1);
+  if (window->extended_sync_request_counter)
+    {
+      XSyncValue next;
+      int overflow;
+
+      XSyncValueAdd (&next, init, values.trigger.wait_value, &overflow);
+      if (!overflow)
+        {
+          values.trigger.value_type = XSyncAbsolute;
+          values.trigger.wait_value = next;
+        }
+    }
 
   /* After triggering, increment test_value by this until
    * until the test condition is false */
