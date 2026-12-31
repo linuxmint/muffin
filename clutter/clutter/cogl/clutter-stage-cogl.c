@@ -48,6 +48,8 @@
 #include "clutter-stage-private.h"
 #include "clutter-stage-view-private.h"
 
+#include "frame-timing-utils.h"
+
 #define MAX_STACK_RECTS 256
 
 typedef struct _ClutterStageViewCoglPrivate
@@ -195,7 +197,9 @@ clutter_stage_cogl_schedule_update (ClutterStageWindow *stage_window,
     }
 
   min_render_time_allowed = refresh_interval / 2;
-  max_render_time_allowed = refresh_interval - 1000 * sync_delay;
+  max_render_time_allowed =
+    refresh_interval - calculate_sync_delay_us ((gint64) sync_delay * 1000,
+                                                refresh_interval);
 
   /* Be robust in the case of incredibly bogus refresh rate */
   if (max_render_time_allowed <= 0)

@@ -42,6 +42,7 @@
 #include "x11/window-x11.h"
 #include "x11/meta-x11-display-private.h"
 #include "x11/window-x11.h"
+#include "frame-timing-utils.h"
 
 enum
 {
@@ -224,7 +225,8 @@ do_send_frame_timings (MetaWindowActorX11 *actor_x11,
     }
 
   ev.data.l[3] = refresh_interval;
-  ev.data.l[4] = 1000 * META_SYNC_DELAY;
+  ev.data.l[4] = calculate_sync_delay_us (1000 * META_SYNC_DELAY,
+                                        refresh_interval);
 
   meta_x11_error_trap_push (display->x11_display);
   XSendEvent (xdisplay, ev.window, False, 0, (XEvent *) &ev);
