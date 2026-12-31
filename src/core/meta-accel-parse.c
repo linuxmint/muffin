@@ -173,6 +173,24 @@ is_keycode (const gchar *string)
           g_ascii_isxdigit (string[3]));
 }
 
+static xkb_keysym_t
+keysym_from_name (const char *name)
+{
+  xkb_keysym_t keysym;
+
+  /* XF86ScreenSaver and XF86Screensaver are different keys, so look for an
+   * exact match first.
+   */
+  if (g_str_has_prefix (name, "XF86"))
+    {
+      keysym = xkb_keysym_from_name (name, XKB_KEYSYM_NO_FLAGS);
+      if (keysym != XKB_KEY_NoSymbol)
+        return keysym;
+    }
+
+  return xkb_keysym_from_name (name, XKB_KEYSYM_CASE_INSENSITIVE);
+}
+
 static gboolean
 accelerator_parse (const gchar         *accelerator,
                    MetaKeyCombo        *combo)
@@ -299,11 +317,11 @@ accelerator_parse (const gchar         *accelerator,
             }
           else
 	    {
-              keyval = xkb_keysym_from_name (accelerator, XKB_KEYSYM_CASE_INSENSITIVE);
+              keyval = keysym_from_name (accelerator);
 	      if (keyval == XKB_KEY_NoSymbol)
 	        {
                   char *with_xf86 = g_strconcat ("XF86", accelerator, NULL);
-                  keyval = xkb_keysym_from_name (with_xf86, XKB_KEYSYM_CASE_INSENSITIVE);
+                  keyval = keysym_from_name (with_xf86);
                   g_free (with_xf86);
 
                   if (keyval == XKB_KEY_NoSymbol)
