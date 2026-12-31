@@ -1165,10 +1165,10 @@ _clutter_paint_volume_get_stage_paint_box (ClutterPaintVolume *pv,
        * in this case.
        */
       clutter_paint_volume_free (&projected_pv);
-      box->x1 = CLUTTER_NEARBYINT (box->x1);
-      box->y1 = CLUTTER_NEARBYINT (box->y1);
-      box->x2 = CLUTTER_NEARBYINT (box->x2);
-      box->y2 = CLUTTER_NEARBYINT (box->y2);
+      box->x1 = floorf (box->x1);
+      box->y1 = floorf (box->y1);
+      box->x2 = ceilf (box->x2);
+      box->y2 = ceilf (box->y2);
       return;
     }
 

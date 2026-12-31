@@ -25,6 +25,11 @@
 
 #include "compositor/clutter-utils.h"
 #include "compositor/meta-cullable.h"
+#include "compositor/region-utils.h"
+
+#ifdef HAVE_WAYLAND
+#include "compositor/meta-surface-actor-wayland.h"
+#endif
 
 G_DEFINE_INTERFACE (MetaCullable, meta_cullable, CLUTTER_TYPE_ACTOR);
 
@@ -43,6 +48,55 @@ has_active_effects (ClutterActor *actor)
 
   return FALSE;
 }
+
+#ifdef HAVE_WAYLAND
+/* Wayland surfaces are nudged and slightly resized to land on physical pixels
+ * under fractional scales, so cull them through their transform. Returns %FALSE
+ * for transforms that are more than a scale and a translation. */
+static gboolean
+cull_out_scaled_child (ClutterActor   *child,
+                       cairo_region_t *unobscured_region,
+                       cairo_region_t *clip_region)
+{
+  CoglMatrix matrix;
+  cairo_region_t *regions[] = { unobscured_region, clip_region };
+  cairo_region_t *child_regions[G_N_ELEMENTS (regions)];
+  guint i;
+
+  clutter_actor_get_transform (child, &matrix);
+
+  if (matrix.xy != 0.f || matrix.yx != 0.f ||
+      matrix.wx != 0.f || matrix.wy != 0.f || matrix.ww != 1.f ||
+      matrix.xx <= 0.f || matrix.yy <= 0.f)
+    return FALSE;
+
+  for (i = 0; i < G_N_ELEMENTS (regions); i++)
+    child_regions[i] =
+      meta_region_scale_translate_grow (regions[i],
+                                        1.f / matrix.xx, 1.f / matrix.yy,
+                                        -matrix.xw / matrix.xx,
+                                        -matrix.yw / matrix.yy);
+
+  meta_cullable_cull_out (META_CULLABLE (child),
+                          child_regions[0], child_regions[1]);
+
+  /* Growing what is left on the way back means a pixel the child only partly
+   * covers is never treated as hidden. */
+  for (i = 0; i < G_N_ELEMENTS (regions); i++)
+    {
+      cairo_region_t *remaining;
+
+      remaining = meta_region_scale_translate_grow (child_regions[i],
+                                                    matrix.xx, matrix.yy,
+                                                    matrix.xw, matrix.yw);
+      cairo_region_intersect (regions[i], remaining);
+      cairo_region_destroy (remaining);
+      cairo_region_destroy (child_regions[i]);
+    }
+
+  return TRUE;
+}
+#endif
 
 /**
  * SECTION:meta-cullable
@@ -117,7 +171,15 @@ meta_cullable_cull_out_children (MetaCullable   *cullable,
         needs_culling = FALSE;
 
       if (needs_culling && !meta_cullable_is_untransformed (META_CULLABLE (child)))
-        needs_culling = FALSE;
+        {
+#ifdef HAVE_WAYLAND
+          if (META_IS_SURFACE_ACTOR_WAYLAND (child) &&
+              cull_out_scaled_child (child, unobscured_region, clip_region))
+            continue;
+#endif
+
+          needs_culling = FALSE;
+        }
 
       if (needs_culling)
         {

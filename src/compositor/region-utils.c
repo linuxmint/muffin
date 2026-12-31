@@ -456,3 +456,42 @@ meta_region_crop_and_scale (cairo_region_t  *region,
 
   return viewport_region;
 }
+
+/* Scales and then translates @region, growing each rectangle to the integer
+ * rectangle that covers the result. */
+cairo_region_t *
+meta_region_scale_translate_grow (const cairo_region_t *region,
+                                  float                 x_scale,
+                                  float                 y_scale,
+                                  float                 x_offset,
+                                  float                 y_offset)
+{
+  cairo_region_t *result;
+  int n_rects, i;
+
+  result = cairo_region_create ();
+  n_rects = cairo_region_num_rectangles (region);
+
+  for (i = 0; i < n_rects; i++)
+    {
+      cairo_rectangle_int_t rect;
+      int x1, y1, x2, y2;
+
+      cairo_region_get_rectangle (region, i, &rect);
+
+      x1 = floorf (rect.x * x_scale + x_offset);
+      y1 = floorf (rect.y * y_scale + y_offset);
+      x2 = ceilf ((rect.x + rect.width) * x_scale + x_offset);
+      y2 = ceilf ((rect.y + rect.height) * y_scale + y_offset);
+
+      rect = (cairo_rectangle_int_t) {
+        .x = x1,
+        .y = y1,
+        .width = x2 - x1,
+        .height = y2 - y1,
+      };
+      cairo_region_union_rectangle (result, &rect);
+    }
+
+  return result;
+}
