@@ -113,7 +113,7 @@ meta_monitor_manager_kms_read_current_state (MetaMonitorManager *manager)
   parent_class->read_current_state (manager);
 }
 
-static void
+static gboolean
 meta_monitor_manager_kms_set_power_save_mode (MetaMonitorManager *manager,
                                               MetaPowerSave       mode)
 {
@@ -139,7 +139,7 @@ meta_monitor_manager_kms_set_power_save_mode (MetaMonitorManager *manager,
     state = DRM_MODE_DPMS_OFF;
     break;
   default:
-    return;
+    return FALSE;
   }
 
   kms_update = meta_kms_ensure_pending_update (kms);
@@ -156,6 +156,8 @@ meta_monitor_manager_kms_set_power_save_mode (MetaMonitorManager *manager,
       g_warning ("Failed to set DPMS: %s",
                  meta_kms_feedback_get_error (kms_feedback)->message);
     }
+
+  return TRUE;
 }
 
 static void
