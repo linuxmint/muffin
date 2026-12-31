@@ -2882,7 +2882,17 @@ meta_window_x11_configure_request (MetaWindow *window,
                       "xconfigure stacking request from window %s sibling %s stackmode %d\n",
                       window->desc, sibling->desc, event->xconfigurerequest.detail);
             }
-          restack_window (window, sibling, event->xconfigurerequest.detail);
+
+          /* When the focused window lowers itself, usually on a middle click on
+           * its own title bar, move the focus as our own title bars do.
+           */
+          if (window == active_window &&
+              sibling == NULL &&
+              event->xconfigurerequest.detail == Below)
+            meta_window_lower_with_transients (window,
+                                               meta_display_get_current_time_roundtrip (window->display));
+          else
+            restack_window (window, sibling, event->xconfigurerequest.detail);
         }
     }
 
