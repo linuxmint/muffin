@@ -202,6 +202,10 @@ update_inhibited (MetaIdleMonitor *monitor,
 
   monitor->inhibited = inhibited;
 
+  /* The time spent inhibited doesn't count as idle */
+  if (!inhibited)
+    monitor->last_event_time = g_get_monotonic_time ();
+
   g_hash_table_foreach (monitor->watches,
                         update_inhibited_watch,
                         monitor);
@@ -224,8 +228,6 @@ meta_idle_monitor_inhibited_actions_changed (GDBusProxy  *session,
       inhibited = !!(g_variant_get_uint32 (v) & GSM_INHIBITOR_FLAG_IDLE);
       g_variant_unref (v);
 
-      if (!inhibited)
-        monitor->last_event_time = g_get_monotonic_time ();
       update_inhibited (monitor, inhibited);
     }
 }
