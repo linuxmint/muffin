@@ -1,3 +1,90 @@
+muffin (6.8.9) adrien; urgency=medium
+
+  [ Michael Webster ]
+  * x11: Fix "Adjust for TV" (underscan) not applying or updating correctly
+  * meta-seat-native.c: Fix keyboard LED sync
+  * main.c: Release logind session control before exiting
+
+ -- Clement Lefebvre <root@linuxmint.com>  Mon, 14 Dec 2026 13:50:02 +0000
+
+muffin (6.8.8) adrien; urgency=medium
+
+  [ Michael Webster ]
+  * meta-shaped-texture.c: Reset pipelines when the texture size changes
+  * place.c: Ignore off-screen requested positions on scaled X11 clients
+
+ -- Clement Lefebvre <root@linuxmint.com>  Wed, 09 Dec 2026 14:47:27 +0000
+
+muffin (6.8.7) adrien; urgency=medium
+
+  [ Michael Webster ]
+  * x11/group: Try harder to find the associated group
+  * clutter-stage-view.c: Restore the offscreen blit pipeline
+  * bug_report.yaml: Add session-type question
+  * x11: Honor window gravity when unframing a window
+  * monitor-manager: Add meta_monitor_manager_get_monitor_rotation()
+  * backend: Hide the pointer cursor on tablet input on Wayland
+  * meta-wayland-subsurface.c: Apply nested cached state on set_desync
+  * meta-cursor-renderer-native.c: Allocate HW cursor buffers at the DRM cap size.
+  * xwayland: Terminate Xwayland on shutdown
+  * meta-wayland-pointer: Don't silently update the pointer actor on repick
+  * sound-player: Don't gate sounds on the event-sounds key
+
+  [ Alexander Berg ]
+  * wayland: Bump connection buffer size to 1MB (#899)
+
+ -- Clement Lefebvre <root@linuxmint.com>  Mon, 07 Dec 2026 14:45:55 +0000
+
+muffin (6.8.6) adrien; urgency=medium
+
+  [ Michael Webster ]
+  * clutter-text.c: Report the cursor location in stage coordinates
+
+ -- Clement Lefebvre <root@linuxmint.com>  Fri, 20 Nov 2026 17:42:33 +0000
+
+muffin (6.8.5) adrien; urgency=medium
+
+  [ Michael Webster ]
+  * meta-wayland-keyboard.c: Use the correct schema for repeat settings
+  * window.c: Add some more entries for terminal window matching.
+  * backends/x11: Invalidate the current monitor cache on backend events
+
+ -- Clement Lefebvre <root@linuxmint.com>  Thu, 19 Nov 2026 10:06:01 +0000
+
+muffin (6.8.4) adrien; urgency=medium
+
+  [ Michael Webster ]
+  * events.c: Let window frames see crossing events again.
+  * wayland: Cancel selection sources that are set while unfocused
+
+ -- Clement Lefebvre <root@linuxmint.com>  Tue, 17 Nov 2026 17:54:44 +0000
+
+muffin (6.8.3) adrien; urgency=medium
+
+  [ Michael Webster ]
+  * wayland: Avoid a race in wl_seat capabilities
+  * events.c: Always let crossing events through to Clutter.
+  * udev: Accept the DRM boot_display attribute as well as boot_vga
+
+ -- Clement Lefebvre <root@linuxmint.com>  Mon, 16 Nov 2026 20:42:32 +0000
+
+muffin (6.8.2) adrien; urgency=medium
+
+  [ Michael Webster ]
+  * debian/control: Recommend the libdecor GTK plugin.
+  * xwayland: Set Xwayland's primary RandR output.
+  * cursor-renderer/native: Don't move the HW cursor onto a GPU it isn't realized on.
+  * renderer/native: Use an external texture when the driver requires one.
+  * renderer/native: Wait for the primary GPU's fence before copying.
+  * cursor-sprite-xcursor: Look cursors up by their CSS names first.
+  * Revert "x11: Scale relative pointer motion by the UI scaling factor."
+  * meta-cursor-sprite-xcursor.c: Make a few tweaks to dnd icons
+  * window: Don't hide override-redirect windows in show-desktop mode
+  * cogl: Detect software rendering from GL_RENDERER
+  * cogl: Remove now-unused CoglGpuInfo
+
+ -- Clement Lefebvre <root@linuxmint.com>  Mon, 16 Nov 2026 15:22:57 +0000
+
 muffin (6.8.1) adrien; urgency=medium
 
   [ Michael Webster ]

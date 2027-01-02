@@ -382,6 +382,8 @@ gboolean           meta_monitor_manager_is_scale_supported (MetaMonitorManager  
 
 float              meta_monitor_manager_get_maximum_crtc_scale (MetaMonitorManager *manager);
 
+int                meta_monitor_manager_get_legacy_ui_scaling_factor (MetaMonitorManager *manager);
+
 MetaMonitorManagerCapability
                    meta_monitor_manager_get_capabilities (MetaMonitorManager *manager);
 

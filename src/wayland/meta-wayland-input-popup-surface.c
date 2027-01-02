@@ -171,10 +171,10 @@ input_popup_surface_sync_actor_state (MetaWaylandActorSurface *actor_surface)
       clutter_actor_add_child (popup->feedback_actor, actor);
       if (!popup->visible)
         clutter_actor_hide (popup->feedback_actor);
-      sync_position (popup);
     }
 
   actor_surface_class->sync_actor_state (actor_surface);
+  sync_position (popup);
 }
 
 static void

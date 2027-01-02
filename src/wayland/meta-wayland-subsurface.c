@@ -405,6 +405,22 @@ wl_subsurface_set_sync (struct wl_client   *client,
   surface->sub.synchronous = TRUE;
 }
 
+/* Descendants that were only synchronized through @surface stop caching
+ * too, so their cached state has to be applied along with it. */
+static void
+apply_cached_state_recursively (MetaWaylandSurface *surface)
+{
+  MetaWaylandSurface *subsurface_surface;
+
+  meta_wayland_surface_apply_cached_state (surface);
+
+  META_WAYLAND_SURFACE_FOREACH_SUBSURFACE (surface, subsurface_surface)
+    {
+      if (!subsurface_surface->sub.synchronous)
+        apply_cached_state_recursively (subsurface_surface);
+    }
+}
+
 static void
 meta_wayland_subsurface_parent_desynced (MetaWaylandSurface *surface)
 {

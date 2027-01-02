@@ -25,8 +25,7 @@
 
 #include "meta/meta-sound-player.h"
 
-#define EVENT_SOUNDS_KEY "event-sounds"
-#define THEME_NAME_KEY   "theme-name"
+#define THEME_NAME_KEY "theme-name"
 
 typedef struct _MetaPlayRequest MetaPlayRequest;
 
@@ -153,15 +152,7 @@ settings_changed_cb (GSettings       *settings,
                      const char      *key,
                      MetaSoundPlayer *player)
 {
-  if (strcmp (key, EVENT_SOUNDS_KEY) == 0)
-    {
-      gboolean enabled;
-
-      enabled = g_settings_get_boolean (settings, EVENT_SOUNDS_KEY);
-      ca_context_change_props (player->context, CA_PROP_CANBERRA_ENABLE,
-                               enabled ? "1" : "0", NULL);
-    }
-  else if (strcmp (key, THEME_NAME_KEY) == 0)
+  if (strcmp (key, THEME_NAME_KEY) == 0)
     {
       char *theme_name;
 
@@ -190,7 +181,6 @@ create_context (MetaSoundPlayer *player)
   ca_proplist_sets (props, CA_PROP_APPLICATION_NAME, "Muffin");
 
   ca_proplist_sets (props, CA_PROP_CANBERRA_ENABLE, "1");
-  settings_changed_cb (player->settings, EVENT_SOUNDS_KEY, player);
   settings_changed_cb (player->settings, THEME_NAME_KEY, player);
 
   ca_context_change_props_full (context, props);

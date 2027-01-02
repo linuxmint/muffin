@@ -550,6 +550,12 @@ meta_display_handle_event (MetaDisplay        *display,
 #endif
 
   display->current_time = META_CURRENT_TIME;
+
+  /* Actors track hover state through crossing events, so they must see
+   * them whatever the route. */
+  if (event->type == CLUTTER_ENTER || event->type == CLUTTER_LEAVE)
+    return FALSE;
+
   return bypass_clutter;
 }
 

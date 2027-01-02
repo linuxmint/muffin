@@ -1328,6 +1328,41 @@ ensure_layer_window (MetaWaylandLayerSurface *layer_surface,
   window = meta_window_wayland_new (meta_get_display (), surface);
   meta_wayland_shell_surface_set_window (META_WAYLAND_SHELL_SURFACE (layer_surface),
                                          window);
+
+  /* The namespace is the only identity a layer surface carries, so it stands
+   * in for the app_id an xdg_toplevel would have set. */
+  if (layer_surface->namespace && *layer_surface->namespace != '\0' &&
+      g_utf8_validate (layer_surface->namespace, -1, NULL))
+    meta_window_set_wm_class (window,
+                              layer_surface->namespace,
+                              layer_surface->namespace);
+}
+
+/* An on-demand surface above the toplevels takes the keyboard when it maps, as
+ * a newly shown window would. */
+static void
+focus_on_demand_surface_on_map (MetaWaylandLayerSurface *layer_surface,
+                                MetaWaylandSurface      *surface)
+{
+  MetaWindow *window = meta_wayland_surface_get_window (surface);
+
+  if (layer_surface->current.keyboard_interactivity !=
+      ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND)
+    return;
+
+  if (layer_surface->current.layer < META_LAYER_SHELL_LAYER_TOP)
+    return;
+
+  if (!window ||
+      meta_wayland_layer_shell_get_exclusive_focus_surface (surface->compositor))
+    return;
+
+  meta_topic (META_DEBUG_LAYER_SHELL,
+              "Keyboard focus -> on-demand surface %s, on map\n",
+              layer_surface_name (layer_surface));
+
+  meta_window_focus (window,
+                     meta_display_get_current_time_roundtrip (window->display));
 }
 
 static void
@@ -1670,6 +1705,9 @@ meta_wayland_layer_surface_apply_state (MetaWaylandSurfaceRole  *surface_role,
   /* Update workspace struts if needed */
   if (struts_changed)
     meta_wayland_layer_shell_update_struts (surface->compositor);
+
+  if (has_buffer && !had_buffer)
+    focus_on_demand_surface_on_map (layer_surface, surface);
 
   if (had_buffer != has_buffer ||
       layer_surface->current.keyboard_interactivity != old_state.keyboard_interactivity ||

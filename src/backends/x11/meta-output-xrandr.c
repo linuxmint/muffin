@@ -96,8 +96,9 @@ output_set_underscanning_xrandr (MetaOutput *output,
                                     1, &valueatom);
 
   /* Configure the border at the same time. Currently, we use a
-   * 5% of the width/height of the mode. In the future, we should
-   * make the border configurable. */
+   * 5% of the width/height of the mode, capped to the 128 maximum the
+   * kernel drivers accept. In the future, we should make the border
+   * configurable. */
   if (underscanning)
     {
       MetaCrtc *crtc;
@@ -108,7 +109,7 @@ output_set_underscanning_xrandr (MetaOutput *output,
       crtc_config = crtc->config;
 
       prop = XInternAtom (xdisplay, "underscan hborder", False);
-      border_value = crtc_config->mode->width * 0.05;
+      border_value = MIN (128, (uint32_t) round (crtc_config->mode->width * 0.05));
 
       xcb_randr_change_output_property (XGetXCBConnection (xdisplay),
                                         (XID) output->winsys_id,
@@ -117,7 +118,7 @@ output_set_underscanning_xrandr (MetaOutput *output,
                                         1, &border_value);
 
       prop = XInternAtom (xdisplay, "underscan vborder", False);
-      border_value = crtc_config->mode->height * 0.05;
+      border_value = MIN (128, (uint32_t) round (crtc_config->mode->height * 0.05));
 
       xcb_randr_change_output_property (XGetXCBConnection (xdisplay),
                                         (XID) output->winsys_id,

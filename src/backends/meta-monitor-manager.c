@@ -1619,19 +1619,31 @@ request_persistent_confirmation (MetaMonitorManager *manager)
 #define LOGICAL_MONITOR_FORMAT "(iidub" LOGICAL_MONITOR_MONITORS_FORMAT "a{sv})"
 #define LOGICAL_MONITORS_FORMAT "a" LOGICAL_MONITOR_FORMAT
 
+int
+meta_monitor_manager_get_legacy_ui_scaling_factor (MetaMonitorManager *manager)
+{
+#ifdef HAVE_WAYLAND
+  /* X11 clients render into Xwayland's screen, which is sized in physical
+   * pixels; they must be told to draw at the same scale the compositor divides
+   * their buffers by. */
+  if (meta_is_wayland_compositor ())
+    return meta_xwayland_get_x11_ui_scaling_factor ();
+#endif
+
+  return meta_settings_get_ui_scaling_factor (meta_backend_get_settings (manager->backend));
+}
+
 static gboolean
 meta_monitor_manager_handle_get_current_state (MetaDBusDisplayConfig *skeleton,
                                                GDBusMethodInvocation *invocation,
                                                MetaMonitorManager    *manager)
 {
-  MetaSettings *settings = meta_backend_get_settings (manager->backend);
   GVariantBuilder monitors_builder;
   GVariantBuilder logical_monitors_builder;
   GVariantBuilder properties_builder;
   GList *l;
   int i;
   MetaMonitorManagerCapability capabilities;
-  int ui_scaling_factor;
   int max_screen_width, max_screen_height;
   char *renderer;
 
@@ -1823,18 +1835,9 @@ meta_monitor_manager_handle_get_current_state (MetaDBusDisplayConfig *skeleton,
                              g_variant_new_boolean (TRUE));
     }
 
-#ifdef HAVE_WAYLAND
-  /* X11 clients render into Xwayland's screen, which is sized in physical
-   * pixels; they must be told to draw at the same scale the compositor divides
-   * their buffers by. */
-  if (meta_is_wayland_compositor ())
-    ui_scaling_factor = meta_xwayland_get_x11_ui_scaling_factor ();
-  else
-#endif
-    ui_scaling_factor = meta_settings_get_ui_scaling_factor (settings);
   g_variant_builder_add (&properties_builder, "{sv}",
                          "legacy-ui-scaling-factor",
-                         g_variant_new_int32 (ui_scaling_factor));
+                         g_variant_new_int32 (meta_monitor_manager_get_legacy_ui_scaling_factor (manager)));
 
   if (meta_monitor_manager_get_max_screen_size (manager,
                                                 &max_screen_width,
@@ -3851,4 +3854,44 @@ meta_monitor_manager_get_current_rotation (MetaMonitorManager *manager,
     }
 
   return FALSE;
+}
+
+/**
+ * meta_monitor_manager_get_monitor_rotation:
+ * @manager: A #MetaMonitorManager object
+ * @monitor: the monitor number
+ * @rotation: (out): The current #MetaXrandrRotation applied to @monitor.
+ *
+ * Gets the rotation of any monitor, where
+ * meta_monitor_manager_get_current_rotation() only looks at the laptop
+ * panel.
+ *
+ * Returns %TRUE if @monitor exists and its transform is a plain rotation,
+ * otherwise %FALSE
+ */
+gboolean
+meta_monitor_manager_get_monitor_rotation (MetaMonitorManager *manager,
+                                           int                 monitor,
+                                           MetaXrandrRotation *rotation)
+{
+  MetaLogicalMonitor *logical_monitor;
+  MetaMonitorTransform transform;
+
+  *rotation = META_XRANDR_ROTATION_NORMAL;
+
+  if (monitor < 0 ||
+      monitor >= meta_monitor_manager_get_num_logical_monitors (manager))
+    return FALSE;
+
+  logical_monitor =
+    meta_monitor_manager_get_logical_monitor_from_number (manager, monitor);
+  transform = meta_logical_monitor_get_transform (logical_monitor);
+
+  /* A mirrored transform has no MetaXrandrRotation. */
+  if (transform > META_MONITOR_TRANSFORM_270)
+    return FALSE;
+
+  *rotation = monitor_transform_to_xrandr_rotation (transform);
+
+  return TRUE;
 }
