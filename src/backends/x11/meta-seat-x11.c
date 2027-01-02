@@ -1426,6 +1426,20 @@ meta_seat_x11_constructed (GObject *object)
   masters = g_hash_table_new (NULL, NULL);
   slaves = g_hash_table_new (NULL, NULL);
 
+  /* Select the events before getting the devices, so that a device that is
+   * enabled meanwhile isn't missed.
+   */
+  XISetMask (mask, XI_HierarchyChanged);
+  XISetMask (mask, XI_DeviceChanged);
+  XISetMask (mask, XI_PropertyEvent);
+
+  event_mask.deviceid = XIAllDevices;
+  event_mask.mask_len = sizeof (mask);
+  event_mask.mask = mask;
+
+  XISelectEvents (xdisplay, clutter_x11_get_root_window (),
+                  &event_mask, 1);
+
   info = XIQueryDevice (clutter_x11_get_default_display (),
                         XIAllDevices, &n_devices);
 
@@ -1461,17 +1475,6 @@ meta_seat_x11_constructed (GObject *object)
 
   g_hash_table_foreach (slaves, relate_slaves, seat_x11);
   g_hash_table_destroy (slaves);
-
-  XISetMask (mask, XI_HierarchyChanged);
-  XISetMask (mask, XI_DeviceChanged);
-  XISetMask (mask, XI_PropertyEvent);
-
-  event_mask.deviceid = XIAllDevices;
-  event_mask.mask_len = sizeof (mask);
-  event_mask.mask = mask;
-
-  XISelectEvents (xdisplay, clutter_x11_get_root_window (),
-                  &event_mask, 1);
 
   memset(mask, 0, sizeof (mask));
   XISetMask (mask, XI_RawMotion);
@@ -2307,7 +2310,8 @@ meta_seat_x11_translate_event (MetaSeatX11  *seat,
             translate_coords (stage_x11, xev->event_x, xev->event_y, &event->crossing.x, &event->crossing.y);
           }
 
-        _clutter_input_device_reset_scroll_info (source_device);
+        if (source_device)
+          _clutter_input_device_reset_scroll_info (source_device);
 
         clutter_event_set_device (event, device);
         clutter_event_set_source_device (event, source_device);
