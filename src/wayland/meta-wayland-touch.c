@@ -652,6 +652,42 @@ meta_wayland_touch_find_grab_sequence (MetaWaylandTouch   *touch,
   return NULL;
 }
 
+/* Finds the touch on @surface that a drag requested with @serial starts from.
+ *
+ * Clients may not pass the serial of the touch itself. GTK uses the last one it
+ * got, and hiding the cursor on the first touch after using the mouse sends a
+ * wl_pointer.leave with a newer one. Any serial since the touch began shows that
+ * the client knows about it. */
+ClutterEventSequence *
+meta_wayland_touch_find_drag_sequence (MetaWaylandTouch   *touch,
+                                       MetaWaylandSurface *surface,
+                                       uint32_t            serial)
+{
+  MetaWaylandTouchInfo *touch_info;
+  ClutterEventSequence *sequence, *found = NULL;
+  uint32_t age, found_age = G_MAXUINT32 / 2;
+  GHashTableIter iter;
+
+  if (!touch->touches)
+    return NULL;
+
+  g_hash_table_iter_init (&iter, touch->touches);
+
+  while (g_hash_table_iter_next (&iter, (gpointer*) &sequence,
+                                 (gpointer*) &touch_info))
+    {
+      age = serial - touch_info->slot_serial;
+
+      if (touch_info->touch_surface->surface == surface && age < found_age)
+        {
+          found = sequence;
+          found_age = age;
+        }
+    }
+
+  return found;
+}
+
 MetaWaylandSurface *
 meta_wayland_touch_get_surface (MetaWaylandTouch     *touch,
                                 ClutterEventSequence *sequence)

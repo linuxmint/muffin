@@ -224,6 +224,8 @@ meta_wayland_compositor_update (MetaWaylandCompositor *compositor,
     meta_wayland_tablet_manager_update (compositor->tablet_manager, event);
   else
     meta_wayland_seat_update (compositor->seat, event);
+
+  meta_wayland_data_device_update_drag (&compositor->seat->data_device, event);
 }
 
 void

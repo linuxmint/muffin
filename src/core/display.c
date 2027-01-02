@@ -658,6 +658,23 @@ meta_display_cancel_touch (MetaDisplay *display)
 #endif
 }
 
+/* Also cancels a drag held by a finger. Not for compositor modals, MetaDnd
+ * carries on with the drag during those. */
+static void
+cancel_touch_and_drag (MetaDisplay *display)
+{
+  meta_display_cancel_touch (display);
+
+#ifdef HAVE_WAYLAND
+  if (meta_is_wayland_compositor ())
+    {
+      MetaWaylandCompositor *compositor = meta_wayland_compositor_get_default ();
+
+      meta_wayland_data_device_cancel_touch_drag (&compositor->seat->data_device);
+    }
+#endif
+}
+
 static void
 gesture_tracker_state_changed (MetaGestureTracker   *tracker,
                                ClutterEventSequence *sequence,
@@ -670,7 +687,7 @@ gesture_tracker_state_changed (MetaGestureTracker   *tracker,
     case META_SEQUENCE_PENDING_END:
       return;
     case META_SEQUENCE_ACCEPTED:
-      meta_display_cancel_touch (display);
+      cancel_touch_and_drag (display);
 
       G_GNUC_FALLTHROUGH;
     case META_SEQUENCE_REJECTED:
@@ -1981,7 +1998,7 @@ meta_display_begin_grab_op (MetaDisplay *display,
   if (meta_is_wayland_compositor ())
     {
       meta_display_sync_wayland_input_focus (display);
-      meta_display_cancel_touch (display);
+      cancel_touch_and_drag (display);
     }
 
   g_signal_emit (display, display_signals[GRAB_OP_BEGIN], 0,

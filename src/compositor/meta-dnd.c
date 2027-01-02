@@ -37,6 +37,7 @@ struct _MetaDndClass
 };
 
 #ifdef HAVE_WAYLAND
+#include "compositor/meta-surface-actor-wayland.h"
 #include "wayland/meta-wayland-private.h"
 #include "wayland/meta-wayland-data-device.h"
 #include "wayland/meta-wayland-pointer.h"
@@ -47,7 +48,7 @@ typedef struct _MetaDndPrivate MetaDndPrivate;
 struct _MetaDndPrivate
 {
 #ifdef HAVE_WAYLAND
-  gulong handler_id[3];
+  gulong handler_id[4];
   gboolean entered;
 
   MetaCompositor *compositor;
@@ -252,11 +253,15 @@ meta_dnd_wayland_set_entered (MetaDnd  *dnd,
 }
 
 static gboolean
-is_over_client_surface (void)
+is_over_client_surface (const ClutterEvent *event)
 {
-  MetaWaylandCompositor *wl_compositor = meta_wayland_compositor_get_default ();
-  MetaWaylandSurface *surface = wl_compositor->seat->pointer->current;
+  ClutterActor *actor = clutter_event_get_source (event);
+  MetaWaylandSurface *surface = NULL;
   MetaWindow *window;
+
+  /* Not the pointer's surface, a finger or tablet tool may hold the drag. */
+  if (META_IS_SURFACE_ACTOR_WAYLAND (actor))
+    surface = meta_surface_actor_wayland_get_surface (META_SURFACE_ACTOR_WAYLAND (actor));
 
   if (!surface)
     return FALSE;
@@ -282,7 +287,7 @@ meta_dnd_wayland_handle_drag_motion (const ClutterEvent *event)
   if (priv->compositor)
     return;
 
-  if (is_over_client_surface ())
+  if (is_over_client_surface (event))
     {
       meta_dnd_wayland_set_entered (dnd, FALSE);
       return;
@@ -301,6 +306,17 @@ meta_dnd_wayland_handle_drag_end (void)
                                 FALSE);
 }
 
+/* Whether @event comes from a device other than the finger or tablet tool that
+ * holds the drag. */
+static gboolean
+is_foreign_event (MetaWaylandDragGrab *drag_grab,
+                  const ClutterEvent  *event)
+{
+  return drag_grab &&
+         !meta_wayland_drag_grab_is_pointer (drag_grab) &&
+         !meta_wayland_drag_grab_owns_event (drag_grab, event);
+}
+
 static void
 meta_dnd_wayland_on_motion_event (ClutterActor *actor,
                                   ClutterEvent *event,
@@ -312,10 +328,13 @@ meta_dnd_wayland_on_motion_event (ClutterActor *actor,
 
   g_return_if_fail (event != NULL);
 
+  current_grab = meta_wayland_data_device_get_current_grab (&priv->wl_compositor->seat->data_device);
+  if (is_foreign_event (current_grab, event))
+    return;
+
   clutter_event_get_coords (event, &event_x, &event_y);
   meta_dnd_notify_dnd_position_change (dnd, (int)event_x, (int)event_y);
 
-  current_grab = meta_wayland_data_device_get_current_grab (&priv->wl_compositor->seat->data_device);
   if (current_grab)
     meta_wayland_drag_grab_update_feedback_actor (current_grab, event);
 }
@@ -336,7 +355,41 @@ meta_dnd_wayland_on_button_released (ClutterActor *actor,
                                      ClutterEvent *event,
                                      MetaDnd      *dnd)
 {
+  MetaDndPrivate *priv = meta_dnd_get_instance_private (dnd);
+  MetaWaylandDragGrab *current_grab;
+
+  current_grab = meta_wayland_data_device_get_current_grab (&priv->wl_compositor->seat->data_device);
+  if (is_foreign_event (current_grab, event))
+    return;
+
+  /* A tablet tool holds the drag with its tip, not with its other buttons. */
+  if (current_grab &&
+      !meta_wayland_drag_grab_is_pointer (current_grab) &&
+      clutter_event_get_button (event) != CLUTTER_BUTTON_PRIMARY)
+    return;
+
   meta_dnd_wayland_end_notify (actor, event, dnd);
+}
+
+static gboolean
+meta_dnd_wayland_on_touch_event (ClutterActor *actor,
+                                 ClutterEvent *event,
+                                 MetaDnd      *dnd)
+{
+  MetaDndPrivate *priv = meta_dnd_get_instance_private (dnd);
+  MetaWaylandDragGrab *current_grab;
+
+  current_grab = meta_wayland_data_device_get_current_grab (&priv->wl_compositor->seat->data_device);
+  if (!current_grab || !meta_wayland_drag_grab_owns_event (current_grab, event))
+    return CLUTTER_EVENT_PROPAGATE;
+
+  if (event->type == CLUTTER_TOUCH_UPDATE)
+    meta_dnd_wayland_on_motion_event (actor, event, dnd);
+  else if (event->type == CLUTTER_TOUCH_END ||
+           event->type == CLUTTER_TOUCH_CANCEL)
+    meta_dnd_wayland_end_notify (actor, event, dnd);
+
+  return CLUTTER_EVENT_PROPAGATE;
 }
 
 static void
@@ -380,6 +433,11 @@ meta_dnd_wayland_handle_begin_modal (MetaCompositor *compositor)
       priv->handler_id[2] = g_signal_connect (stage,
                                               "key-press-event",
                                               G_CALLBACK (meta_dnd_wayland_on_key_pressed),
+                                              dnd);
+
+      priv->handler_id[3] = g_signal_connect (stage,
+                                              "touch-event",
+                                              G_CALLBACK (meta_dnd_wayland_on_touch_event),
                                               dnd);
 
       meta_dnd_wayland_set_entered (dnd, TRUE);

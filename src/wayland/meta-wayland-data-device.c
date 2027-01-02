@@ -36,12 +36,15 @@
 
 #include "backends/meta-dnd-private.h"
 #include "compositor/meta-dnd-actor-private.h"
+#include "compositor/meta-surface-actor-wayland.h"
 #include "meta/meta-selection-source-memory.h"
 #include "wayland/meta-selection-source-wayland-private.h"
 #include "wayland/meta-wayland-dnd-surface.h"
 #include "wayland/meta-wayland-pointer.h"
 #include "wayland/meta-wayland-private.h"
 #include "wayland/meta-wayland-seat.h"
+#include "wayland/meta-wayland-tablet-seat.h"
+#include "wayland/meta-wayland-tablet-tool.h"
 #include "wayland/meta-xwayland-dnd-private.h"
 
 #define ROOTWINDOW_DROP_MIME "application/x-rootwindow-drop"
@@ -143,6 +146,12 @@ struct _MetaWaylandDragGrab {
   int                     drag_start_x, drag_start_y;
   ClutterModifierType     buttons;
 
+  /* The finger or tablet tool that holds the drag, at most one is set. If
+   * neither is, the pointer holds it. */
+  ClutterEventSequence   *touch_sequence;
+  MetaWaylandTabletTool  *tablet_tool;
+  graphene_point_t        pos; /* Only kept up to date for those two */
+
   guint                   need_initial_focus : 1;
 };
 
@@ -194,6 +203,39 @@ on_drag_focus_destroyed (MetaWaylandSurface  *surface,
   grab->drag_focus = NULL;
 }
 
+gboolean
+meta_wayland_drag_grab_is_pointer (MetaWaylandDragGrab *drag_grab)
+{
+  return !drag_grab->touch_sequence && !drag_grab->tablet_tool;
+}
+
+void
+meta_wayland_drag_grab_get_position (MetaWaylandDragGrab *drag_grab,
+                                     graphene_point_t    *pos)
+{
+  if (meta_wayland_drag_grab_is_pointer (drag_grab))
+    clutter_input_device_get_coords (drag_grab->seat->pointer->device, NULL, pos);
+  else
+    *pos = drag_grab->pos;
+}
+
+static void
+drag_grab_get_relative_coordinates (MetaWaylandDragGrab *drag_grab,
+                                    MetaWaylandSurface  *surface,
+                                    wl_fixed_t          *sx,
+                                    wl_fixed_t          *sy)
+{
+  graphene_point_t pos;
+  float xf = 0.0f, yf = 0.0f;
+
+  meta_wayland_drag_grab_get_position (drag_grab, &pos);
+  meta_wayland_surface_get_relative_coordinates (surface, pos.x, pos.y,
+                                                 &xf, &yf);
+
+  *sx = wl_fixed_from_double (xf);
+  *sy = wl_fixed_from_double (yf);
+}
+
 static void
 meta_wayland_drag_grab_set_cursor (MetaWaylandDragGrab *drag_grab,
                                    MetaCursor           cursor)
@@ -202,7 +244,10 @@ meta_wayland_drag_grab_set_cursor (MetaWaylandDragGrab *drag_grab,
   if (META_IS_WAYLAND_DATA_SOURCE_XWAYLAND (drag_grab->drag_data_source))
     return;
 
-  meta_wayland_pointer_set_cursor_shape (drag_grab->seat->pointer, cursor);
+  if (drag_grab->tablet_tool)
+    meta_wayland_tablet_tool_set_cursor_shape (drag_grab->tablet_tool, cursor);
+  else if (!drag_grab->touch_sequence)
+    meta_wayland_pointer_set_cursor_shape (drag_grab->seat->pointer, cursor);
 }
 
 static void
@@ -399,11 +444,9 @@ data_source_update_user_dnd_action (MetaWaylandDataSource *source,
 }
 
 static void
-drag_grab_motion (MetaWaylandPointerGrab *grab,
-		  const ClutterEvent     *event)
+drag_grab_handle_motion (MetaWaylandDragGrab *drag_grab,
+                         const ClutterEvent  *event)
 {
-  MetaWaylandDragGrab *drag_grab = (MetaWaylandDragGrab*) grab;
-
   if (drag_grab->drag_focus)
     meta_wayland_surface_drag_dest_motion (drag_grab->drag_focus, event);
 
@@ -412,6 +455,13 @@ drag_grab_motion (MetaWaylandPointerGrab *grab,
                                 event);
 
   meta_dnd_wayland_handle_drag_motion (event);
+}
+
+static void
+drag_grab_motion (MetaWaylandPointerGrab *grab,
+                  const ClutterEvent     *event)
+{
+  drag_grab_handle_motion ((MetaWaylandDragGrab *) grab, event);
 }
 
 static void
@@ -521,6 +571,66 @@ rootwindow_drop_accepted (MetaWaylandDragGrab   *drag_grab,
   return drag_source_accepted (source);
 }
 
+/* Drops what is being dragged, or cancels if nothing below accepts it. */
+static void
+drag_grab_finish (MetaWaylandDragGrab *drag_grab)
+{
+  MetaWaylandSeat *seat = drag_grab->seat;
+  MetaWaylandDataSource *source = drag_grab->drag_data_source;
+  gboolean success;
+
+  if (drag_grab->drag_focus && source &&
+      drag_source_accepted (source))
+    {
+      meta_wayland_surface_drag_dest_drop (drag_grab->drag_focus);
+      meta_wayland_data_source_notify_drop_performed (source);
+
+      meta_wayland_data_source_update_in_ask (source);
+      success = TRUE;
+    }
+  else if (source &&
+           meta_wayland_data_source_has_mime_type (source, ROOTWINDOW_DROP_MIME) &&
+           rootwindow_drop_accepted (drag_grab, source))
+    {
+      /* Perform a fake read, that will lead to notify_finish() being called */
+      meta_wayland_data_source_fake_read (source, ROOTWINDOW_DROP_MIME);
+      success = TRUE;
+    }
+  else
+    {
+      if (source)
+        meta_wayland_data_source_set_current_offer (source, NULL);
+      meta_wayland_data_device_set_dnd_source (&seat->data_device, NULL);
+      unset_selection_source (&seat->data_device, META_SELECTION_DND);
+      success = FALSE;
+    }
+
+  /* Finish drag and let actor self-destruct */
+  if (drag_grab->feedback_actor)
+    {
+      meta_dnd_actor_drag_finish (META_DND_ACTOR (drag_grab->feedback_actor), success);
+      drag_grab->feedback_actor = NULL;
+    }
+}
+
+static void
+drag_grab_cancel (MetaWaylandDragGrab *drag_grab)
+{
+  if (drag_grab->drag_data_source)
+    {
+      meta_wayland_data_source_cancel (drag_grab->drag_data_source);
+      meta_wayland_data_source_set_current_offer (drag_grab->drag_data_source, NULL);
+    }
+
+  if (drag_grab->feedback_actor)
+    {
+      meta_dnd_actor_drag_finish (META_DND_ACTOR (drag_grab->feedback_actor), FALSE);
+      drag_grab->feedback_actor = NULL;
+    }
+
+  data_device_end_drag_grab (drag_grab);
+}
+
 static void
 drag_grab_button (MetaWaylandPointerGrab *grab,
                   const ClutterEvent     *event)
@@ -531,40 +641,7 @@ drag_grab_button (MetaWaylandPointerGrab *grab,
 
   if (drag_grab->generic.pointer->grab_button == clutter_event_get_button (event) &&
       event_type == CLUTTER_BUTTON_RELEASE)
-    {
-      MetaWaylandDataSource *source = drag_grab->drag_data_source;
-      gboolean success;
-
-      if (drag_grab->drag_focus && source &&
-          drag_source_accepted (source))
-        {
-          meta_wayland_surface_drag_dest_drop (drag_grab->drag_focus);
-          meta_wayland_data_source_notify_drop_performed (source);
-
-          meta_wayland_data_source_update_in_ask (source);
-          success = TRUE;
-        }
-      else if (source &&
-               meta_wayland_data_source_has_mime_type (source, ROOTWINDOW_DROP_MIME) &&
-               rootwindow_drop_accepted (drag_grab, source))
-        {
-          /* Perform a fake read, that will lead to notify_finish() being called */
-          meta_wayland_data_source_fake_read (source, ROOTWINDOW_DROP_MIME);
-          success = TRUE;
-        }
-      else
-        {
-          if (source)
-            meta_wayland_data_source_set_current_offer (source, NULL);
-          meta_wayland_data_device_set_dnd_source (&seat->data_device, NULL);
-          unset_selection_source (&seat->data_device, META_SELECTION_DND);
-          success = FALSE;
-        }
-
-      /* Finish drag and let actor self-destruct */
-      meta_dnd_actor_drag_finish (META_DND_ACTOR (drag_grab->feedback_actor), success);
-      drag_grab->feedback_actor = NULL;
-    }
+    drag_grab_finish (drag_grab);
 
   if (seat->pointer->button_count == 0 &&
       event_type == CLUTTER_BUTTON_RELEASE)
@@ -577,6 +654,115 @@ static const MetaWaylandPointerGrabInterface drag_grab_interface = {
   drag_grab_button,
 };
 
+/* A drag held by a finger or a tablet tool still grabs the pointer, to keep it
+ * from interacting with clients, but doesn't follow it. Its own events come in
+ * through meta_wayland_data_device_update_drag(). */
+static void
+inert_drag_grab_focus (MetaWaylandPointerGrab *grab,
+                       MetaWaylandSurface     *surface)
+{
+}
+
+static void
+inert_drag_grab_event (MetaWaylandPointerGrab *grab,
+                       const ClutterEvent     *event)
+{
+}
+
+static const MetaWaylandPointerGrabInterface inert_drag_grab_interface = {
+  inert_drag_grab_focus,
+  inert_drag_grab_event,
+  inert_drag_grab_event,
+};
+
+/* Whether @event comes from the finger or tablet tool that holds the drag. */
+gboolean
+meta_wayland_drag_grab_owns_event (MetaWaylandDragGrab *drag_grab,
+                                   const ClutterEvent  *event)
+{
+  switch (event->type)
+    {
+    case CLUTTER_TOUCH_BEGIN:
+    case CLUTTER_TOUCH_UPDATE:
+    case CLUTTER_TOUCH_END:
+    case CLUTTER_TOUCH_CANCEL:
+      return drag_grab->touch_sequence &&
+             clutter_event_get_event_sequence (event) == drag_grab->touch_sequence;
+    case CLUTTER_MOTION:
+    case CLUTTER_BUTTON_PRESS:
+    case CLUTTER_BUTTON_RELEASE:
+    case CLUTTER_PROXIMITY_IN:
+    case CLUTTER_PROXIMITY_OUT:
+      return drag_grab->tablet_tool &&
+             clutter_event_get_device_tool (event) == drag_grab->tablet_tool->device_tool;
+    default:
+      return FALSE;
+    }
+}
+
+/* This has to see all events, also those that aren't forwarded to clients, or
+ * the drag could miss its end. */
+void
+meta_wayland_data_device_update_drag (MetaWaylandDataDevice *data_device,
+                                      const ClutterEvent    *event)
+{
+  MetaWaylandDragGrab *drag_grab = data_device->current_grab;
+
+  if (!drag_grab || !meta_wayland_drag_grab_owns_event (drag_grab, event))
+    return;
+
+  /* While the compositor is modal, MetaDnd handles the drag. Leave the client,
+   * so that nothing is dropped on it if the modal ends before the next motion. */
+  if (meta_get_display ()->event_route == META_EVENT_ROUTE_COMPOSITOR_GRAB)
+    {
+      if (event->type == CLUTTER_MOTION || event->type == CLUTTER_TOUCH_UPDATE)
+        {
+          clutter_event_get_position (event, &drag_grab->pos);
+          meta_wayland_drag_grab_set_focus (drag_grab, NULL);
+        }
+      return;
+    }
+
+  switch (event->type)
+    {
+    case CLUTTER_MOTION:
+    case CLUTTER_TOUCH_UPDATE:
+      {
+        ClutterActor *actor = clutter_event_get_source (event);
+        MetaWaylandSurface *surface = NULL;
+
+        if (META_IS_SURFACE_ACTOR_WAYLAND (actor))
+          surface = meta_surface_actor_wayland_get_surface (META_SURFACE_ACTOR_WAYLAND (actor));
+
+        clutter_event_get_position (event, &drag_grab->pos);
+        meta_wayland_drag_grab_set_focus (drag_grab, surface);
+        drag_grab_handle_motion (drag_grab, event);
+        break;
+      }
+    case CLUTTER_BUTTON_RELEASE:
+      if (clutter_event_get_button (event) != CLUTTER_BUTTON_PRIMARY)
+        break;
+      G_GNUC_FALLTHROUGH;
+    case CLUTTER_TOUCH_END:
+      drag_grab_finish (drag_grab);
+      data_device_end_drag_grab (drag_grab);
+      break;
+    case CLUTTER_TOUCH_CANCEL:
+    case CLUTTER_PROXIMITY_OUT:
+      drag_grab_cancel (drag_grab);
+      break;
+    default:
+      break;
+    }
+}
+
+void
+meta_wayland_data_device_cancel_touch_drag (MetaWaylandDataDevice *data_device)
+{
+  if (data_device->current_grab && data_device->current_grab->touch_sequence)
+    drag_grab_cancel (data_device->current_grab);
+}
+
 static gboolean
 keyboard_drag_grab_key (MetaWaylandKeyboardGrab *grab,
                         const ClutterEvent      *event)
@@ -586,11 +772,7 @@ keyboard_drag_grab_key (MetaWaylandKeyboardGrab *grab,
       MetaWaylandDragGrab *drag_grab;
 
       drag_grab = wl_container_of (grab, drag_grab, keyboard_grab);
-      meta_wayland_data_source_cancel (drag_grab->drag_data_source);
-      meta_wayland_data_source_set_current_offer (drag_grab->drag_data_source, NULL);
-      meta_dnd_actor_drag_finish (META_DND_ACTOR (drag_grab->feedback_actor), FALSE);
-      drag_grab->feedback_actor = NULL;
-      data_device_end_drag_grab (drag_grab);
+      drag_grab_cancel (drag_grab);
 
       return TRUE;
     }
@@ -659,18 +841,22 @@ destroy_data_device_icon (struct wl_listener *listener, void *data)
     clutter_actor_remove_all_children (drag_grab->feedback_actor);
 }
 
-void
-meta_wayland_data_device_start_drag (MetaWaylandDataDevice                 *data_device,
-                                     struct wl_client                      *client,
-                                     const MetaWaylandPointerGrabInterface *funcs,
-                                     MetaWaylandSurface                    *surface,
-                                     MetaWaylandDataSource                 *source,
-                                     MetaWaylandSurface                    *icon_surface)
+static void
+start_drag (MetaWaylandDataDevice                 *data_device,
+            struct wl_client                      *client,
+            const MetaWaylandPointerGrabInterface *funcs,
+            MetaWaylandSurface                    *surface,
+            MetaWaylandDataSource                 *source,
+            MetaWaylandSurface                    *icon_surface,
+            ClutterEventSequence                  *touch_sequence,
+            MetaWaylandTabletTool                 *tablet_tool,
+            float                                  press_x,
+            float                                  press_y)
 {
   MetaWaylandSeat *seat = wl_container_of (data_device, seat, data_device);
   MetaWaylandDragGrab *drag_grab;
   graphene_point_t pos, surface_pos;
-  ClutterModifierType modifiers;
+  ClutterModifierType modifiers = 0;
   MetaSurfaceActor *surface_actor;
 
   data_device->current_grab = drag_grab = g_slice_new0 (MetaWaylandDragGrab);
@@ -684,6 +870,10 @@ meta_wayland_data_device_start_drag (MetaWaylandDataDevice                 *data
   drag_grab->drag_client = client;
   drag_grab->seat = seat;
 
+  drag_grab->touch_sequence = touch_sequence;
+  drag_grab->tablet_tool = tablet_tool;
+  graphene_point_init (&drag_grab->pos, press_x, press_y);
+
   drag_grab->drag_origin = surface;
   drag_grab->drag_origin_listener.notify = destroy_data_device_origin;
   wl_resource_add_destroy_listener (surface->resource,
@@ -692,15 +882,17 @@ meta_wayland_data_device_start_drag (MetaWaylandDataDevice                 *data
   surface_actor = meta_wayland_surface_get_actor (surface);
 
   clutter_actor_transform_stage_point (CLUTTER_ACTOR (surface_actor),
-                                       seat->pointer->grab_x,
-                                       seat->pointer->grab_y,
+                                       press_x, press_y,
                                        &surface_pos.x, &surface_pos.y);
   drag_grab->drag_start_x = surface_pos.x;
   drag_grab->drag_start_y = surface_pos.y;
 
   drag_grab->need_initial_focus = TRUE;
 
-  modifiers = clutter_input_device_get_modifier_state (seat->pointer->device);
+  /* There is no pointer device if only a touchscreen or tablet is present */
+  if (seat->pointer->device)
+    modifiers = clutter_input_device_get_modifier_state (seat->pointer->device);
+
   drag_grab->buttons = modifiers &
     (CLUTTER_BUTTON1_MASK | CLUTTER_BUTTON2_MASK | CLUTTER_BUTTON3_MASK |
      CLUTTER_BUTTON4_MASK | CLUTTER_BUTTON5_MASK);
@@ -729,7 +921,7 @@ meta_wayland_data_device_start_drag (MetaWaylandDataDevice                 *data
                                       0, 0);
       clutter_actor_add_child (drag_grab->feedback_actor, drag_surface_actor);
 
-      clutter_input_device_get_coords (seat->pointer->device, NULL, &pos);
+      meta_wayland_drag_grab_get_position (drag_grab, &pos);
       meta_feedback_actor_set_position (META_FEEDBACK_ACTOR (drag_grab->feedback_actor),
                                         pos.x, pos.y);
     }
@@ -737,6 +929,48 @@ meta_wayland_data_device_start_drag (MetaWaylandDataDevice                 *data
   meta_wayland_pointer_start_grab (seat->pointer,
                                    (MetaWaylandPointerGrab*) drag_grab);
   meta_wayland_data_source_set_seat (source, seat);
+}
+
+void
+meta_wayland_data_device_start_drag (MetaWaylandDataDevice                 *data_device,
+                                     struct wl_client                      *client,
+                                     const MetaWaylandPointerGrabInterface *funcs,
+                                     MetaWaylandSurface                    *surface,
+                                     MetaWaylandDataSource                 *source,
+                                     MetaWaylandSurface                    *icon_surface)
+{
+  MetaWaylandSeat *seat = wl_container_of (data_device, seat, data_device);
+
+  start_drag (data_device, client, funcs, surface, source, icon_surface,
+              NULL, NULL, seat->pointer->grab_x, seat->pointer->grab_y);
+}
+
+/* Finds the tablet tool whose tip is down on @surface. As with touches, @serial
+ * may be newer than that of the press. */
+static MetaWaylandTabletTool *
+find_pressed_tablet_tool (MetaWaylandSeat    *seat,
+                          MetaWaylandSurface *surface,
+                          uint32_t            serial)
+{
+  MetaWaylandCompositor *compositor = meta_wayland_compositor_get_default ();
+  MetaWaylandTabletSeat *tablet_seat;
+  MetaWaylandTabletTool *tool;
+  GHashTableIter iter;
+
+  tablet_seat = meta_wayland_tablet_manager_ensure_seat (compositor->tablet_manager,
+                                                         seat);
+
+  g_hash_table_iter_init (&iter, tablet_seat->tools);
+  while (g_hash_table_iter_next (&iter, NULL, (gpointer *) &tool))
+    {
+      if ((tool->pressed_buttons & 1) &&
+          serial - tool->down_serial < G_MAXUINT32 / 2 &&
+          meta_wayland_tablet_tool_can_grab_surface (tool, surface,
+                                                     tool->down_serial))
+        return tool;
+    }
+
+  return NULL;
 }
 
 void
@@ -758,6 +992,8 @@ data_device_start_drag (struct wl_client *client,
   MetaWaylandSurface *surface = NULL, *icon_surface = NULL;
   MetaWaylandDataSource *drag_source = NULL;
   MetaSelectionSource *selection_source;
+  ClutterEventSequence *touch_sequence = NULL;
+  MetaWaylandTabletTool *tablet_tool = NULL;
 
   if (origin_resource)
     surface = wl_resource_get_user_data (origin_resource);
@@ -769,7 +1005,15 @@ data_device_start_drag (struct wl_client *client,
       seat->pointer->grab_serial != serial ||
       !seat->pointer->focus_surface ||
       seat->pointer->focus_surface != surface)
-    return;
+    {
+      touch_sequence = meta_wayland_touch_find_drag_sequence (seat->touch,
+                                                              surface, serial);
+      if (!touch_sequence)
+        tablet_tool = find_pressed_tablet_tool (seat, surface, serial);
+
+      if (!touch_sequence && !tablet_tool)
+        return;
+    }
 
   /* FIXME: Check that the data source type array isn't empty. */
 
@@ -799,9 +1043,40 @@ data_device_start_drag (struct wl_client *client,
   g_object_unref (selection_source);
 
   meta_wayland_pointer_set_focus (seat->pointer, NULL);
-  meta_wayland_data_device_start_drag (data_device, client,
-                                       &drag_grab_interface,
-                                       surface, drag_source, icon_surface);
+
+  if (touch_sequence || tablet_tool)
+    {
+      MetaWaylandSurface *focus = surface;
+      float press_x = 0.0f, press_y = 0.0f;
+
+      /* From here on the client gets to see the drag instead of the input */
+      if (touch_sequence)
+        {
+          meta_wayland_touch_get_press_coords (seat->touch, touch_sequence,
+                                               &press_x, &press_y);
+          meta_wayland_touch_cancel (seat->touch);
+        }
+      else
+        {
+          focus = tablet_tool->focus_surface;
+          press_x = tablet_tool->grab_x;
+          press_y = tablet_tool->grab_y;
+          meta_wayland_tablet_tool_release_focus (tablet_tool);
+        }
+
+      start_drag (data_device, client,
+                  &inert_drag_grab_interface,
+                  surface, drag_source, icon_surface,
+                  touch_sequence, tablet_tool,
+                  press_x, press_y);
+      meta_wayland_drag_grab_set_focus (data_device->current_grab, focus);
+    }
+  else
+    {
+      meta_wayland_data_device_start_drag (data_device, client,
+                                           &drag_grab_interface,
+                                           surface, drag_source, icon_surface);
+    }
 
   if (meta_wayland_seat_has_keyboard (seat))
     meta_wayland_keyboard_start_grab (seat->keyboard,
@@ -850,8 +1125,7 @@ meta_wayland_drag_dest_focus_in (MetaWaylandDataDevice *data_device,
       wl_data_offer_send_source_actions (resource, source_actions);
     }
 
-  meta_wayland_pointer_get_relative_coordinates (grab->generic.pointer,
-                                                 surface, &sx, &sy);
+  drag_grab_get_relative_coordinates (grab, surface, &sx, &sy);
   wl_data_device_send_enter (grab->drag_focus_data_device,
                              wl_display_next_serial (display),
                              surface->resource, sx, sy, resource);
@@ -882,9 +1156,7 @@ meta_wayland_drag_dest_motion (MetaWaylandDataDevice *data_device,
   if (!grab->drag_focus_data_device)
     return;
 
-  meta_wayland_pointer_get_relative_coordinates (grab->generic.pointer,
-                                                 grab->drag_focus,
-                                                 &sx, &sy);
+  drag_grab_get_relative_coordinates (grab, grab->drag_focus, &sx, &sy);
   wl_data_device_send_motion (grab->drag_focus_data_device,
                               clutter_event_get_time (event),
                               sx, sy);
