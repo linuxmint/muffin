@@ -81,11 +81,21 @@ void     meta_wayland_data_device_start_drag     (MetaWaylandDataDevice         
 
 void     meta_wayland_data_device_end_drag       (MetaWaylandDataDevice                 *data_device);
 
+void     meta_wayland_data_device_update_drag    (MetaWaylandDataDevice                 *data_device,
+                                                  const ClutterEvent                    *event);
+
+void     meta_wayland_data_device_cancel_touch_drag (MetaWaylandDataDevice              *data_device);
+
 void     meta_wayland_drag_grab_set_focus        (MetaWaylandDragGrab             *drag_grab,
                                                   MetaWaylandSurface              *surface);
 MetaWaylandSurface *
          meta_wayland_drag_grab_get_focus        (MetaWaylandDragGrab             *drag_grab);
 void     meta_wayland_drag_grab_update_feedback_actor (MetaWaylandDragGrab *drag_grab,
                                                        ClutterEvent        *event);
+void     meta_wayland_drag_grab_get_position     (MetaWaylandDragGrab             *drag_grab,
+                                                  graphene_point_t                *pos);
+gboolean meta_wayland_drag_grab_is_pointer      (MetaWaylandDragGrab             *drag_grab);
+gboolean meta_wayland_drag_grab_owns_event       (MetaWaylandDragGrab             *drag_grab,
+                                                  const ClutterEvent              *event);
 
 #endif /* META_WAYLAND_DATA_DEVICE_H */

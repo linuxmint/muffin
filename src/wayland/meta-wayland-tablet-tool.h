@@ -91,6 +91,8 @@ gboolean meta_wayland_tablet_tool_can_grab_surface (MetaWaylandTabletTool *tool,
 gboolean meta_wayland_tablet_tool_can_popup        (MetaWaylandTabletTool *tool,
                                                     uint32_t               serial);
 
+void meta_wayland_tablet_tool_release_focus (MetaWaylandTabletTool *tool);
+
 void meta_wayland_tablet_tool_set_cursor_shape (MetaWaylandTabletTool *tool,
                                                 MetaCursor             shape);
 

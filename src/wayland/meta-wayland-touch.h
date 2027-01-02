@@ -68,6 +68,10 @@ ClutterEventSequence * meta_wayland_touch_find_grab_sequence (MetaWaylandTouch  
                                                               MetaWaylandSurface *surface,
                                                               uint32_t            serial);
 
+ClutterEventSequence * meta_wayland_touch_find_drag_sequence (MetaWaylandTouch   *touch,
+                                                              MetaWaylandSurface *surface,
+                                                              uint32_t            serial);
+
 gboolean meta_wayland_touch_get_press_coords (MetaWaylandTouch     *touch,
                                               ClutterEventSequence *sequence,
                                               gfloat               *x,

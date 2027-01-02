@@ -385,6 +385,25 @@ meta_wayland_tablet_tool_set_focus (MetaWaylandTabletTool *tool,
   meta_wayland_tablet_tool_update_cursor_surface (tool);
 }
 
+/* Takes the focus away while the tip may be down. The client won't see the tip
+ * going up later, so tell it now. */
+void
+meta_wayland_tablet_tool_release_focus (MetaWaylandTabletTool *tool)
+{
+  if (!tool->focus_surface)
+    return;
+
+  if (tool->pressed_buttons & 1)
+    {
+      struct wl_resource *resource;
+
+      wl_resource_for_each (resource, &tool->focus_resource_list)
+        zwp_tablet_tool_v2_send_up (resource);
+    }
+
+  meta_wayland_tablet_tool_set_focus (tool, NULL, NULL);
+}
+
 static void
 tablet_tool_handle_focus_surface_destroy (struct wl_listener *listener,
                                           void               *data)
