@@ -563,6 +563,13 @@ meta_ui_frame_unmanage (MetaUIFrame *frame)
 
   g_hash_table_remove (frames->frames, &frame->xwindow);
 
+  /* Don't retry a failed grab on a frame that no longer exists */
+  if (frames->grab_frame == frame)
+    {
+      frames->grab_frame = NULL;
+      frames->current_grab_op = META_GRAB_OP_NONE;
+    }
+
   meta_style_info_unref (frame->style_info);
 
   gdk_window_destroy (frame->window);
